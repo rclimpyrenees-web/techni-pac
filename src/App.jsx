@@ -11926,6 +11926,13 @@ function PdfPreviewModal({ html, onClose }) {
   // tout de suite au toucher (iOS refuse un partage lancé trop tard).
   const [fichierPdf, setFichierPdf] = useState(null);
   const [etatPdf, setEtatPdf] = useState(EST_IOS ? "preparation" : null); // preparation | pret | erreur
+  // Nom du fichier, modifiable avant l'enregistrement (iOS ne permet pas de
+  // renommer dans « Enregistrer dans Fichiers »).
+  const [nomFichier, setNomFichier] = useState(() => nomPdfDepuisHtml(html).replace(/\.pdf$/i, ""));
+  const fichierNomme = () => {
+    const nom = (nomFichier || "").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().replace(/\.pdf$/i, "") || "Rapport";
+    return fichierPdf && fichierPdf.name !== nom + ".pdf" ? new File([fichierPdf], nom + ".pdf", { type: "application/pdf" }) : fichierPdf;
+  };
   useEffect(() => {
     if (!EST_IOS || !html) return undefined;
     let actif = true;
@@ -11949,15 +11956,16 @@ function PdfPreviewModal({ html, onClose }) {
 
   const handlePrintClick = async () => {
     if (EST_IOS && fichierPdf) {
+      const fichier = fichierNomme();
       try {
-        if (navigator.canShare && navigator.canShare({ files: [fichierPdf] })) {
-          await navigator.share({ files: [fichierPdf], title: fichierPdf.name });
+        if (navigator.canShare && navigator.canShare({ files: [fichier] })) {
+          await navigator.share({ files: [fichier], title: fichier.name });
           return;
         }
       } catch (e) {
         if (e && e.name === "AbortError") return; // partage annulé par l'utilisateur
       }
-      ouvrirPdf(fichierPdf);
+      ouvrirPdf(fichier);
       return;
     }
     const win = iframeRef.current && iframeRef.current.contentWindow;
@@ -11988,6 +11996,12 @@ function PdfPreviewModal({ html, onClose }) {
         <div className="pdf-modal-toolbar">
           <span className="pdf-modal-title"><Icon name="report" size={16} /> Aperçu du rapport</span>
           <div className="pdf-modal-actions">
+            {EST_IOS && (
+              <label className="pdf-nom-fichier" title="Nom du fichier PDF">
+                <input value={nomFichier} onChange={(e) => setNomFichier(e.target.value)} aria-label="Nom du fichier PDF" />
+                <span>.pdf</span>
+              </label>
+            )}
             <button className="btn-ghost small" onClick={handlePrintClick} disabled={EST_IOS && etatPdf === "preparation"}>
               <Icon name="download" size={14} /> {libelleImpression}
             </button>
@@ -13333,7 +13347,11 @@ textarea { resize: vertical; }
 .pdf-modal-box-compact { height: auto; max-width: 460px; }
 .pdf-modal-toolbar { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--trait); flex-shrink: 0; }
 .pdf-modal-title { display: inline-flex; align-items: center; gap: 8px; font-family: var(--police-titre); font-size: 16px; font-weight: 600; color: var(--encre); }
-.pdf-modal-actions { display: flex; gap: 8px; }
+.pdf-modal-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.pdf-nom-fichier { display: inline-flex; flex-direction: row; flex-wrap: nowrap; margin: 0; align-items: center; gap: 2px; flex: 1 1 220px; min-width: 0; max-width: 360px; border: 1px solid var(--trait); border-radius: 10px; padding: 0 10px; background: var(--carte); }
+.pdf-nom-fichier input { flex: 1; margin: 0; border: none; background: transparent; padding: 7px 0; font-size: 14px; min-width: 0; width: 100%; color: var(--encre); box-shadow: none; }
+.pdf-nom-fichier input:focus { outline: none; }
+.pdf-nom-fichier span { flex-shrink: 0; margin: 0; font-size: 13px; color: var(--encre-5, #888); }
 .pdf-modal-iframe { flex: 1; border: none; width: 100%; background: var(--fond); }
 .pdf-modal-fallback { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--encre-3); background: var(--carte); padding: 32px 28px; text-align: center; }
 .pdf-modal-fallback p { font-size: 14px; max-width: 360px; margin: 0; color: var(--encre); font-weight: 600; }
