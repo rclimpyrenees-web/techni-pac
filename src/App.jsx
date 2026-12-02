@@ -11966,6 +11966,17 @@ function PdfPreviewModal({ html, onClose }) {
       win.print();
     }
   };
+  // Le bouton bleu « Imprimer / Enregistrer en PDF » dans l'aperçu fait la
+  // même chose que celui du haut (sur iPad, son impression directe ne marche pas).
+  const impressionRef = useRef(handlePrintClick);
+  impressionRef.current = handlePrintClick;
+  useEffect(() => {
+    const recevoir = (e) => {
+      if (e.data === "techni-pac-imprimer" && iframeRef.current && e.source === iframeRef.current.contentWindow) impressionRef.current();
+    };
+    window.addEventListener("message", recevoir);
+    return () => window.removeEventListener("message", recevoir);
+  }, []);
   const libelleImpression = !EST_IOS
     ? "Imprimer / Enregistrer en PDF"
     : etatPdf === "preparation" ? "Préparation du PDF…" : etatPdf === "erreur" ? "Imprimer" : "Enregistrer / Imprimer le PDF";
@@ -12150,7 +12161,7 @@ function buildReportHtml(rapportBrut, settings, clients) {
 </style>
 </head>
 <body>
-  <div class="pdf-toolbar"><button onclick="window.print()">Imprimer / Enregistrer en PDF</button></div>
+  <div class="pdf-toolbar"><button onclick="if (window.parent !== window) { window.parent.postMessage('techni-pac-imprimer', '*'); } else { window.print(); }">Imprimer / Enregistrer en PDF</button></div>
   <div class="pdf-page">${body}</div>
 </body>
 </html>`;
