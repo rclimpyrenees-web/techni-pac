@@ -4622,7 +4622,7 @@ function Rappels({ planning, clients, showForm, setShowForm, onAdd, onToggle, on
                   <button type="button" className="btn-action modifier" onClick={() => openEditForm(p)}>
                     <Icon name="edit" size={15} /> Modifier
                   </button>
-                  <DeleteButton onConfirm={() => onDelete(p.id)} label="" />
+                  <DeleteButton onConfirm={() => onDelete(p.id)} label={<span className="libelle-bouton">Supprimer</span>} />
                 </span>
                 <button className="pill pill-clickable pill-warm" onClick={() => onToggleRappel(p.id)}>
                   <Icon name="bell" size={13} /> Désactiver le rappel
@@ -6910,7 +6910,37 @@ function RichTextEditor({ initialValue, onChange, minHeight, photos, onPhoto }) 
     });
   };
 
+  // Dernière position du curseur dans le texte. Sur iPad/iPhone, toucher un
+  // bouton de la barre (gras, puce…) fait perdre le curseur au texte : la
+  // commande s'appliquait puis le curseur repartait à la fin, sur une
+  // nouvelle ligne (on écrivait sous la puce au lieu d'à côté).
+  const derniereSelection = useRef(null);
+  useEffect(() => {
+    const suivre = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && ref.current && ref.current.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        derniereSelection.current = sel.getRangeAt(0).cloneRange();
+      }
+    };
+    document.addEventListener("selectionchange", suivre);
+    return () => document.removeEventListener("selectionchange", suivre);
+  }, []);
+  const remettreCurseur = () => {
+    const zone = ref.current;
+    if (!zone) return;
+    const sel = window.getSelection();
+    const sauvee = derniereSelection.current;
+    if (document.activeElement !== zone) zone.focus({ preventScroll: true });
+    const dedans = sel && sel.rangeCount && zone.contains(sel.getRangeAt(0).commonAncestorContainer);
+    const memeEndroit = dedans && sauvee && sel.getRangeAt(0).startContainer === sauvee.startContainer && sel.getRangeAt(0).startOffset === sauvee.startOffset;
+    if (sauvee && zone.contains(sauvee.commonAncestorContainer) && !memeEndroit) {
+      sel.removeAllRanges();
+      sel.addRange(sauvee);
+    }
+  };
+
   const exec = (cmd) => {
+    remettreCurseur();
     if (cmd === "bold") {
       // Bug connu de certains navigateurs : sur une sélection mélangeant du texte
       // déjà en gras et du texte normal, la commande "bold" retire le gras partout
@@ -6924,7 +6954,10 @@ function RichTextEditor({ initialValue, onChange, minHeight, photos, onPhoto }) 
     } else {
       document.execCommand(cmd, false, null);
     }
-    ref.current && ref.current.focus();
+    // Le curseur reste là où la commande l'a mis (dans la nouvelle puce) :
+    // pas de nouveau focus qui le renverrait à la fin du texte.
+    const sel = window.getSelection();
+    if (ref.current && !(sel && sel.rangeCount && ref.current.contains(sel.getRangeAt(0).commonAncestorContainer))) remettreCurseur();
     handleInput();
     updateActiveState();
   };
@@ -11875,16 +11908,67 @@ function ApercuPdfRapport({ r, settings, clients }) {
   return <iframe className="report-pdf-preview" srcDoc={html} title="Aperçu PDF du rapport" />;
 }
 
+// iPhone / iPad (l'iPad se présente comme un Mac tactile). Dans l'appli
+// installée sur l'écran d'accueil, l'impression d'un aperçu ne fait rien :
+// on y fabrique donc le vrai PDF et on ouvre le menu de partage d'iOS
+// (Enregistrer dans Fichiers, Imprimer, AirDrop, Mail…).
+const EST_IOS = typeof navigator !== "undefined" &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
+function nomPdfDepuisHtml(html) {
+  const titre = (String(html || "").match(/<title>([^<]*)<\/title>/i) || [])[1] || "Rapport";
+  return titre.replace(/&amp;/g, "&").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 120) + ".pdf";
+}
+
 function PdfPreviewModal({ html, onClose }) {
   const iframeRef = useRef(null);
+  // iOS : le PDF est préparé dès l'ouverture, pour que le partage parte
+  // tout de suite au toucher (iOS refuse un partage lancé trop tard).
+  const [fichierPdf, setFichierPdf] = useState(null);
+  const [etatPdf, setEtatPdf] = useState(EST_IOS ? "preparation" : null); // preparation | pret | erreur
+  useEffect(() => {
+    if (!EST_IOS || !html) return undefined;
+    let actif = true;
+    setEtatPdf("preparation");
+    genererPdfBase64(html)
+      .then((b64) => {
+        if (!actif) return;
+        setFichierPdf(new File([base64ToBlob(b64, "application/pdf")], nomPdfDepuisHtml(html), { type: "application/pdf" }));
+        setEtatPdf("pret");
+      })
+      .catch(() => { if (actif) setEtatPdf("erreur"); });
+    return () => { actif = false; };
+  }, [html]);
 
-  const handlePrintClick = () => {
+  const ouvrirPdf = (fichier) => {
+    const url = URL.createObjectURL(fichier);
+    const fen = window.open(url, "_blank");
+    if (!fen) window.location.assign(url);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
+  const handlePrintClick = async () => {
+    if (EST_IOS && fichierPdf) {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [fichierPdf] })) {
+          await navigator.share({ files: [fichierPdf], title: fichierPdf.name });
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === "AbortError") return; // partage annulé par l'utilisateur
+      }
+      ouvrirPdf(fichierPdf);
+      return;
+    }
     const win = iframeRef.current && iframeRef.current.contentWindow;
     if (win) {
       win.focus();
       win.print();
     }
   };
+  const libelleImpression = !EST_IOS
+    ? "Imprimer / Enregistrer en PDF"
+    : etatPdf === "preparation" ? "Préparation du PDF…" : etatPdf === "erreur" ? "Imprimer" : "Enregistrer / Imprimer le PDF";
 
   // Rendue à la racine de la page pour passer au-dessus des autres fenêtres.
   return createPortal(
@@ -11893,8 +11977,8 @@ function PdfPreviewModal({ html, onClose }) {
         <div className="pdf-modal-toolbar">
           <span className="pdf-modal-title"><Icon name="report" size={16} /> Aperçu du rapport</span>
           <div className="pdf-modal-actions">
-            <button className="btn-ghost small" onClick={handlePrintClick}>
-              <Icon name="download" size={14} /> Imprimer / Enregistrer en PDF
+            <button className="btn-ghost small" onClick={handlePrintClick} disabled={EST_IOS && etatPdf === "preparation"}>
+              <Icon name="download" size={14} /> {libelleImpression}
             </button>
             <button className="btn-ghost small" onClick={onClose}>Fermer</button>
           </div>
