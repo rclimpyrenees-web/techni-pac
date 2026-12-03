@@ -8499,15 +8499,25 @@ function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, re
     libelleClient(a).localeCompare(libelleClient(b), "fr", { sensitivity: "base" })
   );
 
+  // Filtre par contrat : « Sous contrat » / « Sans contrat » (null = tous).
+  const [filtreContrat, setFiltreContrat] = useState(null);
+  const clientsSousContrat = clients.filter(aUnContrat);
+  const nbSansContrat = clients.length - clientsSousContrat.length;
+  const clientsFiltres = filtreContrat === "sous"
+    ? clientsTries.filter(aUnContrat)
+    : filtreContrat === "sans"
+    ? clientsTries.filter((c) => !aUnContrat(c))
+    : clientsTries;
+
   const sansAccent = (t) => (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const termeRecherche = sansAccent(recherche).trim();
   const clientsAffiches = termeRecherche
-    ? clientsTries.filter((c) =>
+    ? clientsFiltres.filter((c) =>
         [c.nom, c.raisonSociale, c.adresse, c.tel, c.email].some((champ) =>
           sansAccent(champ).includes(termeRecherche)
         )
       )
-    : clientsTries;
+    : clientsFiltres;
   // Aucun client ouvert à l'arrivée sur l'onglet : avant, le premier client
   // enregistré (SOCH) s'affichait d'office, même pendant une recherche.
   const [selected, setSelected] = useState(null);
@@ -8522,7 +8532,7 @@ function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, re
   // en cours) : on ne retombe donc plus systématiquement sur le premier.
   // Pendant une recherche, la fiche ouverte disparaît si ce client ne fait pas
   // partie des résultats : on ne voit que ce qu'on cherche.
-  const client = selected && (!termeRecherche || clientsAffiches.some((c) => c.id === selected))
+  const client = selected && ((!termeRecherche && !filtreContrat) || clientsAffiches.some((c) => c.id === selected))
     ? clients.find((c) => c.id === selected)
     : null;
 
@@ -8581,6 +8591,19 @@ function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, re
 
       {showMap && <ClientsMap clients={clients} onUpdateClient={onUpdate} onOpenClient={(nom) => { const c = clients.find((cl) => cl.nom === nom); if (c) { setSelected(c.id); setShowMap(false); } }} entrepriseNom={settings?.entreprise?.nom} entrepriseAdresse={[settings?.entreprise?.adresse, settings?.entreprise?.codePostalVille].filter(Boolean).join(", ")} />}
 
+      <div className="filtres-contrat">
+        {[
+          [null, "tous", clients.length, "Tous les clients"],
+          ["sous", "sous", clientsSousContrat.length, "Sous contrat de maintenance"],
+          ["sans", "sans", nbSansContrat, "Sans contrat de maintenance"],
+        ].map(([valeur, classe, nombre, libelle]) => (
+          <button key={classe} type="button" className={"filtre-contrat " + classe + (filtreContrat === valeur ? " actif" : "")} onClick={() => setFiltreContrat(valeur)} aria-pressed={filtreContrat === valeur}>
+            <span className="filtre-contrat-nombre">{nombre}</span>
+            <strong className="filtre-contrat-libelle">{libelle}</strong>
+          </button>
+        ))}
+      </div>
+
       <section className="card">
         <div className="recherche-client">
           <input
@@ -8596,11 +8619,11 @@ function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, re
         </div>
         {termeRecherche && (
           <p className="hint">
-            {clientsAffiches.length} client{clientsAffiches.length > 1 ? "s" : ""} sur {clients.length}
+            {clientsAffiches.length} client{clientsAffiches.length > 1 ? "s" : ""} sur {clientsFiltres.length}
           </p>
         )}
         <ul className="list">
-          {clientsAffiches.length === 0 && <li className="empty">Aucun client ne correspond à cette recherche.</li>}
+          {clientsAffiches.length === 0 && <li className="empty">{termeRecherche ? "Aucun client ne correspond à cette recherche." : filtreContrat === "sous" ? "Aucun client sous contrat." : "Aucun client sans contrat."}</li>}
           {clientsAffiches.map((c) => (
             <li
               key={c.id}
@@ -13052,6 +13075,23 @@ html.accueil-ouvert .app, html.accueil-ouvert .fond-degrade, html.accueil-ouvert
 .machine-editor-card .machine-editor { margin-top: 14px; }
 .unit-block { padding: 12px; background: var(--carte); border: 1px solid var(--trait-clair); border-radius: 8px; margin-bottom: 10px; }
 
+.filtres-contrat { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+.filtre-contrat { display: flex; align-items: center; gap: 12px; text-align: left; font: inherit; color: var(--encre); background: var(--carte); border: 1.5px solid var(--trait); border-radius: 16px; padding: 14px 16px; cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .1s; }
+.filtre-contrat:active { transform: scale(.985); }
+.filtre-contrat-nombre { font-size: 30px; font-weight: 800; line-height: 1; min-width: 40px; text-align: center; }
+.filtre-contrat-libelle { font-size: 15px; line-height: 1.25; }
+.filtre-contrat.tous .filtre-contrat-nombre { color: var(--bleu); }
+.filtre-contrat.sous .filtre-contrat-nombre { color: var(--vert); }
+.filtre-contrat.sans .filtre-contrat-nombre { color: var(--orange, #e08a2c); }
+.filtre-contrat.tous.actif { border-color: var(--bleu); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bleu) 22%, transparent); }
+.filtre-contrat.sous.actif { border-color: var(--vert); box-shadow: 0 0 0 3px color-mix(in srgb, var(--vert) 22%, transparent); }
+.filtre-contrat.sans.actif { border-color: var(--orange, #e08a2c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange, #e08a2c) 22%, transparent); }
+@media (max-width: 600px) {
+  .filtres-contrat { gap: 8px; }
+  .filtre-contrat { flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 12px 6px; }
+  .filtre-contrat-nombre { font-size: 26px; min-width: 0; }
+  .filtre-contrat-libelle { font-size: 12.5px; }
+}
 .recherche-client { position: relative; display: flex; align-items: center; margin-bottom: 10px; }
 .recherche-client input { width: 100%; padding-right: 36px; }
 .recherche-client .icon-btn { position: absolute; right: 4px; color: var(--encre-3); }
