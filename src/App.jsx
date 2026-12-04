@@ -6851,6 +6851,83 @@ function TablesSection({ tables, checklist, settings, updateTable, removeTable, 
 }
 
 /* ---------- Éditeur de texte enrichi (gras / italique / souligné) ---------- */
+/* Met la ligne du curseur en liste à puces, sans passer par la commande du
+   navigateur : sur iPad/iPhone (Safari), celle-ci laissait le curseur sous la
+   puce, et ce qu'on tapait partait à la ligne. Ici la ligne devient
+   <ul><li>…</li></ul> et le curseur est placé DANS la puce.
+   Renvoie false quand la commande du navigateur doit faire le travail
+   (curseur déjà dans une liste : retirer la puce ; sélection sur plusieurs
+   lignes). */
+function mettreEnPuce(zone) {
+  const sel = window.getSelection();
+  if (!zone || !sel || !sel.rangeCount) return false;
+  const vivante = sel.getRangeAt(0);
+  if (!zone.contains(vivante.startContainer)) return false;
+  // Copie figée : la plage de la sélection bouge quand on déplace les nœuds.
+  const r = { startContainer: vivante.startContainer, startOffset: vivante.startOffset, endContainer: vivante.endContainer, endOffset: vivante.endOffset, collapsed: vivante.collapsed };
+  const n = r.startContainer;
+  for (let x = n; x && x !== zone; x = x.parentNode) if (x.nodeName === "LI" || x.nodeName === "UL" || x.nodeName === "OL") return false;
+  const estBloc = (x) => x && x.nodeType === 1 && /^(DIV|P|H[1-6]|BLOCKQUOTE)$/.test(x.nodeName);
+  let bloc = null;
+  for (let x = n.nodeType === 1 ? n : n.parentNode; x && x !== zone; x = x.parentNode) if (estBloc(x)) { bloc = x; break; }
+  if (!r.collapsed) {
+    // Sélection : seulement si elle reste sur la même ligne.
+    let blocFin = null;
+    for (let x = r.endContainer.nodeType === 1 ? r.endContainer : r.endContainer.parentNode; x && x !== zone; x = x.parentNode) if (estBloc(x)) { blocFin = x; break; }
+    if (blocFin !== bloc || !bloc) return false;
+  }
+  const ul = document.createElement("ul");
+  const li = document.createElement("li");
+  ul.appendChild(li);
+  if (bloc) {
+    // La ligne est un bloc (<div>…</div>) : son contenu passe dans la puce.
+    if (bloc.querySelector("div, p, ul, ol, table")) return false;
+    while (bloc.firstChild) li.appendChild(bloc.firstChild);
+    bloc.parentNode.replaceChild(ul, bloc);
+  } else {
+    // La ligne est au premier niveau : les nœuds entre deux <br>.
+    const enfants = Array.from(zone.childNodes);
+    let pos; // index de l'enfant où est le curseur (ou juste après lui)
+    if (n === zone) pos = r.startOffset;
+    else { let e = n; while (e.parentNode !== zone) e = e.parentNode; pos = enfants.indexOf(e); }
+    let debut = 0;
+    for (let i = (n === zone ? pos : pos) - 1; i >= 0; i--) { if (enfants[i].nodeName === "BR" || estBloc(enfants[i]) || /^(UL|OL|TABLE)$/.test(enfants[i].nodeName)) { debut = i + 1; break; } }
+    let fin = enfants.length; // exclu
+    let brFin = null;
+    for (let i = n === zone ? pos : pos; i < enfants.length; i++) {
+      const e = enfants[i];
+      if (e.nodeName === "BR") { fin = i; brFin = e; break; }
+      if (estBloc(e) || /^(UL|OL|TABLE)$/.test(e.nodeName)) { fin = i; break; }
+    }
+    const reference = enfants[fin] || null;
+    for (let i = debut; i < fin; i++) li.appendChild(enfants[i]);
+    zone.insertBefore(ul, reference);
+    if (brFin) brFin.remove(); // la liste passe déjà à la ligne
+    // Le <br> qui terminait la ligne d'avant ferait une ligne vide en trop.
+    const avant = ul.previousSibling;
+    if (avant && avant.nodeName === "BR" && avant.previousSibling && avant.previousSibling.nodeName !== "BR") avant.remove();
+  }
+  // Ligne vide : une puce vide prête à recevoir le texte.
+  const vide = !li.textContent.replace(/\u200b/g, "").trim() && !li.querySelector("img");
+  if (vide) { li.innerHTML = ""; li.appendChild(document.createElement("br")); }
+  // Curseur dans la puce : à sa place d'avant s'il y était, sinon à la fin.
+  const plage = document.createRange();
+  if (!vide && li.contains(r.startContainer) && r.startContainer !== li) {
+    plage.setStart(r.startContainer, Math.min(r.startOffset, r.startContainer.nodeType === 3 ? r.startContainer.length : r.startContainer.childNodes.length));
+    if (!r.collapsed && li.contains(r.endContainer)) plage.setEnd(r.endContainer, r.endOffset);
+  } else if (vide) {
+    plage.setStart(li, 0);
+  } else {
+    plage.selectNodeContents(li);
+    plage.collapse(false);
+    const dernier = li.lastChild;
+    if (dernier && dernier.nodeName === "BR") plage.setStartBefore(dernier);
+  }
+  sel.removeAllRanges();
+  sel.addRange(plage);
+  return true;
+}
+
 function RichTextEditor({ initialValue, onChange, minHeight, photos, onPhoto }) {
   const ref = useRef(null);
   // Photos placées dans le texte : affichées dès l'ouverture.
@@ -6951,6 +7028,8 @@ function RichTextEditor({ initialValue, onChange, minHeight, photos, onPhoto }) 
       if (!wasFullyBold && !isFullyBoldNow) {
         document.execCommand("bold", false, null);
       }
+    } else if (cmd === "insertUnorderedList") {
+      if (!mettreEnPuce(ref.current)) document.execCommand(cmd, false, null);
     } else {
       document.execCommand(cmd, false, null);
     }
@@ -6985,7 +7064,7 @@ function RichTextEditor({ initialValue, onChange, minHeight, photos, onPhoto }) 
     plage.collapse(true);
     selection.removeAllRanges();
     selection.addRange(plage);
-    document.execCommand("insertUnorderedList");
+    if (!mettreEnPuce(ref.current)) document.execCommand("insertUnorderedList");
     return true;
   };
 
