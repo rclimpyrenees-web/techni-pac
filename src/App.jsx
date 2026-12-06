@@ -1447,7 +1447,32 @@ function BandeauEnvois() {
 
 /* ---------- App principale ---------- */
 
+/* Touche Tab (clavier de l'iPad) : passe à la case suivante d'un formulaire
+   ou d'un tableau, Maj+Tab à la précédente. Safari sur iPad ne le fait plus
+   de lui-même dans l'appli installée. On reste dans la fenêtre ouverte s'il y
+   en a une. Une liste à puces garde son Tab (décalage de la puce). */
+const CHAMPS_TAB = 'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]';
+function tabEntreCases(e) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+  const cible = e.target;
+  if (!cible || !cible.matches || !cible.matches(CHAMPS_TAB)) return;
+  const conteneur = cible.closest(".fenetre-box, .pdf-modal-box, [role='dialog']") || document;
+  const champs = Array.from(conteneur.querySelectorAll(CHAMPS_TAB)).filter((c) => c.offsetParent !== null || c.getClientRects().length);
+  const i = champs.indexOf(cible);
+  if (i < 0) return;
+  const suivant = champs[i + (e.shiftKey ? -1 : 1)];
+  if (!suivant) return;
+  e.preventDefault();
+  suivant.focus();
+  if (suivant.select && suivant.tagName === "INPUT") { try { suivant.select(); } catch (_e) { /* champ non sélectionnable */ } }
+  suivant.scrollIntoView({ block: "nearest" });
+}
+
 export default function App() {
+  useEffect(() => {
+    window.addEventListener("keydown", tabEntreCases);
+    return () => window.removeEventListener("keydown", tabEntreCases);
+  }, []);
   return (
     <ProtectionAffichage>
       <AppContenu />
