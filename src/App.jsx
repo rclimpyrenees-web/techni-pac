@@ -5258,12 +5258,21 @@ async function genererPdfBase64(html) {
   try {
     await Promise.all([...conteneur.querySelectorAll("img")].map((img) => (img.complete ? null : new Promise((ok) => { img.onload = ok; img.onerror = ok; }))));
     if (document.fonts?.ready) await document.fonts.ready;
+    // Finesse du PDF : le rapport est « photographié » puis mis en pages.
+    // Avant, la photo était prise en basse définition (×1,15 sur iPad et
+    // téléphone, ×1,6 sur ordinateur) et compressée : texte flou. On vise
+    // maintenant ×3 (environ 290 points par pouce), en restant sous la taille
+    // d'image maximale qu'accepte Safari sur iPad/iPhone (16 millions de
+    // points), sinon la page sortirait blanche sur un très long rapport.
+    const largeur = conteneur.scrollWidth || 700;
+    const hauteur = conteneur.scrollHeight || 1000;
+    const maxPoints = ESTIME_TELEPHONE ? 16e6 : 120e6;
+    const echelle = Math.max(1, Math.min(3, Math.sqrt(maxPoints / (largeur * hauteur)) * 0.98));
     const uri = await html2pdf()
       .set({
         margin: [12, 12, 14, 12],
-        image: { type: "jpeg", quality: 0.85 },
-        // Sur téléphone, rendu un peu moins fin : beaucoup moins de mémoire.
-        html2canvas: { scale: ESTIME_TELEPHONE ? 1.15 : 1.6, useCORS: true, backgroundColor: "#ffffff", logging: false },
+        image: { type: "jpeg", quality: 0.95 },
+        html2canvas: { scale: echelle, useCORS: true, backgroundColor: "#ffffff", logging: false },
         jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
         pagebreak: { mode: ["css", "legacy"], avoid: [".pdf-bloc-insecable", ".pdf-checklist li", ".pdf-table tr", ".pdf-photo-item", ".pdf-signatures", "img[data-photo]"] },
       })
