@@ -1453,6 +1453,20 @@ function BandeauEnvois() {
    en a une. Une liste à puces garde son Tab (décalage de la puce). */
 const CHAMPS_TAB = 'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]';
 function tabEntreCases(e) {
+  // Entrée dans une case de tableau : case suivante (Maj+Entrée : précédente),
+  // comme dans un tableur. Utile sur l'iPad, qui ne transmet pas toujours Tab.
+  if (e.key === "Enter" && !e.isComposing && !e.defaultPrevented && !e.altKey && !e.ctrlKey && !e.metaKey && e.target?.matches?.(".editable-table input")) {
+    const cases = Array.from(e.target.closest(".editable-table").querySelectorAll("input"));
+    const j = cases.indexOf(e.target);
+    const suivante = cases[j + (e.shiftKey ? -1 : 1)];
+    e.preventDefault(); // jamais d'envoi du formulaire depuis un tableau
+    if (suivante) {
+      suivante.focus();
+      try { suivante.select(); } catch (_e) { /* champ non sélectionnable */ }
+      suivante.scrollIntoView({ block: "nearest" });
+    }
+    return;
+  }
   if (e.key !== "Tab" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
   const cible = e.target;
   if (!cible || !cible.matches || !cible.matches(CHAMPS_TAB)) return;
