@@ -6424,7 +6424,14 @@ function TableAeraulique({ table, onChange, onRemove }) {
 
 function Daikin({ settings, saveSettings, clients, fichesTable, upsertFiche, removeFiche, tableChargee, erreurTable }) {
   const daikin = settings?.daikin || {};
-  const modeles = Array.isArray(daikin.modeles) && daikin.modeles.length ? daikin.modeles : MODELES_DAIKIN_DEFAUT;
+  /* Les modèles fournis qui arrivent avec une mise à jour s'ajoutent à ceux
+     déjà enregistrés, sauf ceux que tu as supprimés toi-même. */
+  const modelesSupprimes = Array.isArray(daikin.modelesSupprimes) ? daikin.modelesSupprimes : [];
+  const modelesEnregistres = Array.isArray(daikin.modeles) ? daikin.modeles : [];
+  const modeles = [
+    ...modelesEnregistres,
+    ...MODELES_DAIKIN_DEFAUT.filter((m) => !modelesEnregistres.some((x) => x.id === m.id) && !modelesSupprimes.includes(m.id)),
+  ];
   const fichesReglages = Array.isArray(daikin.fiches) ? daikin.fiches : [];
   /* Les fiches sont gardées dans leur propre table (fiches_daikin), sans
      limite. Tant que la table n'existe pas, elles restent dans les
@@ -6474,7 +6481,7 @@ function Daikin({ settings, saveSettings, clients, fichesTable, upsertFiche, rem
   };
   const supprimerModele = (m) => {
     if (!window.confirm(`Supprimer le modèle « ${m.nom} » ?`)) return;
-    enregistrerDaikin({ modeles: modeles.filter((x) => x.id !== m.id) });
+    enregistrerDaikin({ modeles: modeles.filter((x) => x.id !== m.id), modelesSupprimes: [...new Set([...modelesSupprimes, m.id])] });
   };
   const supprimerFiche = (x) => {
     if (!window.confirm("Supprimer cette fiche ?")) return;
