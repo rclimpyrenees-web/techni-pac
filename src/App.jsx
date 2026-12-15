@@ -6558,7 +6558,7 @@ function Daikin({ settings, saveSettings, clients, fichesTable, upsertFiche, rem
               <datalist id="daikin-clients">{clients.map((c) => <option key={c.id} value={libelleClient(c)} />)}</datalist>
             </label>
             <label>Adresse du site<input value={fiche.site} onChange={(e) => changer("site", e.target.value)} /></label>
-            <label>Date<input value={fiche.date} onChange={(e) => changer("date", e.target.value)} /></label>
+            <label>Date<input type="date" value={frToIso(fiche.date)} onChange={(e) => changer("date", isoToFr(e.target.value))} /></label>
             <label>Unité extérieure (modèle)<input value={fiche.ueModele} onChange={(e) => changer("ueModele", e.target.value)} placeholder="Ex : ERGA06EAV3" /></label>
             <label>N° de série UE<input value={fiche.ueSerie} onChange={(e) => changer("ueSerie", e.target.value)} /></label>
             <label>Unité intérieure (modèle)<input value={fiche.uiModele} onChange={(e) => changer("uiModele", e.target.value)} placeholder="Ex : EHBH08E6V" /></label>
@@ -12779,10 +12779,12 @@ function documentPdfHtml(titre, body) {
   .pdf-signatures { display: flex; gap: 40px; margin-top: 34px; padding-top: 18px; border-top: 1px solid #EAEDEC; }
   .pdf-sig { max-width: 210px; max-height: 85px; display: block; margin-top: 6px; }
   .pdf-footer-clause { margin-top: 28px; padding-top: 14px; border-top: 1px solid #EAEDEC; font-size: 11px; line-height: 1.5; color: #8A959A; white-space: pre-wrap; }
+  /* À l'impression, garder les fonds (bandeaux foncés des tableaux) comme dans l'aperçu. */
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   @media print {
     .pdf-toolbar { display: none; }
     body { background: #fff; }
-    .pdf-page { box-shadow: none; margin: 0; max-width: 100%; padding: 0; }
+    .pdf-page { box-shadow: none; margin: 0; max-width: 100%; padding: 0 2px; }
   }
 </style>
 </head>
