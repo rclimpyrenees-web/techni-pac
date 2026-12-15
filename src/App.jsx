@@ -1686,6 +1686,7 @@ function AppContenu() {
     { id: "rappels", label: "Rappels", icon: "bell" },
     { id: "devis", label: "Devis", icon: "quote" },
     { id: "fluides", label: "Fluides", icon: "bouteille" },
+    { id: "daikin", label: "Daikin", icon: "report" },
     { id: "fournisseurs", label: "Fournisseurs", icon: "truck" },
     { id: "facturation", label: "Facturation", icon: "invoice" },
     { id: "parametres", label: "Paramètres", icon: "settings" },
@@ -2346,6 +2347,8 @@ function AppContenu() {
             onOpenClient={goToClient}
           />
         )}
+
+        {tab === "daikin" && <Daikin settings={settings} saveSettings={saveSettings} clients={clients} />}
 
         {tab === "fluides" && (
           <FluidesFrigorigenes
@@ -3359,7 +3362,7 @@ function lireAVoixHauteIphone(texte, onFin) {
 
 // Onglet d'ouverture demandé dans l'adresse, par exemple par un raccourci
 // Siri : techni-pac.vercel.app/?onglet=assistant
-const ONGLETS_VALIDES = ["dashboard", "assistant", "rapports", "clients", "planning", "rappels", "devis", "fluides", "fournisseurs", "facturation", "parametres"];
+const ONGLETS_VALIDES = ["dashboard", "assistant", "rapports", "clients", "planning", "rappels", "devis", "fluides", "daikin", "fournisseurs", "facturation", "parametres"];
 function ongletDepuisAdresse() {
   try {
     const demande = new URLSearchParams(window.location.search).get("onglet");
@@ -6054,7 +6057,7 @@ function MenuSupprColonne({ rows, onRetirer }) {
   );
 }
 
-function TemplateTableEditor({ template, onChange, onRemove }) {
+function TemplateTableEditor({ template, onChange, onRemove, libelleNom = "Nom du modèle", libelleSuppr = "Supprimer le modèle" }) {
   const updateCell = (r, c, val) => {
     const rows = template.rows.map((row, ri) => (ri === r ? row.map((cell, ci) => (ci === c ? val : cell)) : row));
     onChange({ ...template, rows });
@@ -6069,7 +6072,7 @@ function TemplateTableEditor({ template, onChange, onRemove }) {
 
   return (
     <div className="table-editor">
-      <label>Nom du modèle
+      <label>{libelleNom}
         <input value={template.nom} onChange={(e) => onChange({ ...template, nom: e.target.value })} placeholder="Ex : Relevés frigorifiques" />
       </label>
       <table className="editable-table">
@@ -6091,8 +6094,356 @@ function TemplateTableEditor({ template, onChange, onRemove }) {
         <button type="button" className="btn-ghost small" onClick={addRow}>+ Ligne</button>
         <button type="button" className="btn-ghost small" onClick={addCol}>+ Colonne</button>
         <MenuSupprColonne rows={template.rows} onRetirer={removeCol} />
-        <button type="button" className="btn-ghost small" onClick={onRemove}>Supprimer le modèle</button>
+        <button type="button" className="btn-ghost small" onClick={onRemove}>{libelleSuppr}</button>
       </div>
+    </div>
+  );
+}
+
+/* ---------- Daikin ----------
+   Fiches de relevés à joindre aux rapports faits dans le logiciel Daikin :
+   on choisit un modèle (mise en service PAC air/eau, climatisation,
+   entretien…), on remplit les tableaux, et on sort un PDF propre (même
+   qualité que les rapports). Les modèles et les fiches enregistrées sont
+   gardés dans les paramètres, donc sur tous les appareils. */
+/* Relevés aérauliques : une ligne par pièce (volume, débit théorique) et,
+   dans chaque pièce, autant de grilles que voulu (soufflage ou reprise,
+   surface, débit mini, débit maxi). Les totaux sont calculés par pièce et
+   par sens, puis pour toute l'installation. */
+const SENS_GRILLE = ["Soufflage", "Reprise"];
+const grilleVide = (sens = "Soufflage") => ({ sens, surface: "", mini: "", maxi: "", temp: "" });
+const pieceVide = (nom = "") => ({ nom, volume: "", debitTheo: "", grilles: [grilleVide()] });
+const tableAerauliqueVide = (pieces = ["Séjour", "Chambre 1"]) => ({ type: "aeraulique", nom: "Relevés aérauliques", pieces: pieces.map(pieceVide) });
+const nombreAero = (v) => { const n = parseFloat(String(v ?? "").replace(/\s/g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
+const nbFr = (n) => (n == null ? "" : (Math.round(n * 10) / 10).toLocaleString("fr-FR"));
+function totauxGrilles(grilles) {
+  return SENS_GRILLE.map((sens) => {
+    const gs = (grilles || []).filter((g) => (g.sens || "Soufflage") === sens);
+    const somme = (k) => { const v = gs.map((g) => nombreAero(g[k])).filter((n) => n != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+    return { sens, nb: gs.length, mini: somme("mini"), maxi: somme("maxi") };
+  }).filter((t) => t.nb > 0);
+}
+const totauxAerauliques = (pieces) => totauxGrilles((pieces || []).flatMap((pc) => pc.grilles || []));
+
+const L = (...cellules) => cellules;
+const MODELES_DAIKIN_DEFAUT = [
+  {
+    id: "dk-altherma", nom: "Mise en service PAC air/eau (Altherma)",
+    tables: [
+      { nom: "Relevés hydrauliques", rows: [L("Mesure", "Valeur", "Unité"), L("Pression du circuit d'eau", "", "bar"), L("T° départ eau", "", "°C"), L("T° retour eau", "", "°C"), L("Écart départ / retour (ΔT)", "", "K"), L("Débit", "", "l/min"), L("T° eau chaude sanitaire", "", "°C")] },
+      { nom: "Relevés frigorifiques", rows: [L("Mesure", "Valeur", "Unité"), L("Haute pression", "", "bar"), L("Basse pression", "", "bar"), L("T° de refoulement", "", "°C"), L("T° d'aspiration", "", "°C"), L("Surchauffe", "", "K"), L("Sous-refroidissement", "", "K")] },
+      { nom: "Relevés électriques et conditions", rows: [L("Mesure", "Valeur", "Unité"), L("Tension d'alimentation", "", "V"), L("Intensité absorbée", "", "A"), L("T° extérieure", "", "°C"), L("T° intérieure", "", "°C")] },
+    ],
+  },
+  {
+    id: "dk-clim", nom: "Mise en service climatisation (split / multi-split / VRV)",
+    tables: [
+      { nom: "Relevés par unité intérieure", rows: [L("Unité", "Pièce", "T° reprise (°C)", "T° soufflage (°C)", "Écart (K)"), L("UI 1", "", "", "", ""), L("UI 2", "", "", "", ""), L("UI 3", "", "", "", "")] },
+      { nom: "Relevés frigorifiques", rows: [L("Mesure", "Valeur", "Unité"), L("Haute pression", "", "bar"), L("Basse pression", "", "bar"), L("Surchauffe", "", "K"), L("Sous-refroidissement", "", "K")] },
+      { nom: "Relevés électriques et conditions", rows: [L("Mesure", "Valeur", "Unité"), L("Tension d'alimentation", "", "V"), L("Intensité absorbée", "", "A"), L("T° extérieure", "", "°C")] },
+    ],
+  },
+  {
+    id: "dk-aeraulique", nom: "Relevés aérauliques (gainable / VMC)",
+    tables: [tableAerauliqueVide(["Séjour", "Chambre 1", "Chambre 2"])],
+  },
+  {
+    id: "dk-entretien", nom: "Entretien annuel",
+    tables: [
+      { nom: "Relevés de fonctionnement", rows: [L("Mesure", "Valeur", "Unité"), L("Haute pression", "", "bar"), L("Basse pression", "", "bar"), L("T° départ / soufflage", "", "°C"), L("T° retour / reprise", "", "°C"), L("Intensité absorbée", "", "A"), L("T° extérieure", "", "°C")] },
+      { nom: "Contrôle d'étanchéité", rows: [L("Point contrôlé", "Méthode", "Résultat"), L("Raccords unité extérieure", "Détecteur électronique", ""), L("Raccords unité(s) intérieure(s)", "Détecteur électronique", ""), L("Vannes de service", "Détecteur électronique", "")] },
+    ],
+  },
+];
+const copieTables = (tables) => (tables || []).map((t) => (t.type === "aeraulique"
+  ? { type: "aeraulique", nom: t.nom || "", pieces: (t.pieces || []).map((pc) => ({ ...pc, grilles: (pc.grilles || []).map((g) => ({ ...g })) })) }
+  : { nom: t.nom || "", rows: (t.rows || []).map((r) => [...r]) }));
+
+const aujourdhuiFr = () => new Date().toLocaleDateString("fr-FR");
+function nouvelleFicheDaikin(modele) {
+  return {
+    id: "fd" + Date.now().toString(36), modeleId: modele?.id || "", titre: modele?.nom || "Fiche de relevés",
+    numero: "", client: "", site: "", date: aujourdhuiFr(),
+    ueModele: "", ueSerie: "", uiModele: "", uiSerie: "", fluide: "",
+    tables: copieTables(modele?.tables), observations: "", enTete: false,
+  };
+}
+
+function aerauliqueHtml(t) {
+  const pieces = (t.pieces || []).filter((pc) => pc.nom || (pc.grilles || []).some((g) => g.surface || g.mini || g.maxi) || pc.volume || pc.debitTheo);
+  if (!pieces.length) return "";
+  const u = (v, unite) => (String(v ?? "").trim() ? `${escapeHtml(v)} ${unite}` : "—");
+  const ligneTotal = (tot, classe) => `<tr class="${classe}"><td colspan="3">Total ${tot.sens.toLowerCase()} (${tot.nb} grille${tot.nb > 1 ? "s" : ""})</td><td>${tot.mini == null ? "—" : nbFr(tot.mini)}</td><td>${tot.maxi == null ? "—" : nbFr(tot.maxi)}</td><td></td></tr>`;
+  let html = t.nom ? `<h3 class="pdf-table-title">${escapeHtml(t.nom)}</h3>` : "";
+  pieces.forEach((pc, i) => {
+    html += `<div class="pdf-bloc-insecable"><table class="pdf-table pdf-aero"><colgroup><col style="width:13%"><col style="width:15%"><col style="width:17%"><col style="width:19%"><col style="width:19%"><col style="width:17%"></colgroup><thead>
+      <tr class="pdf-aero-piece"><th colspan="6">${escapeHtml(pc.nom || "Pièce " + (i + 1))}<span>Volume : ${u(pc.volume, "m³")} · Débit théorique : ${u(pc.debitTheo, "m³/h")}</span></th></tr>
+      <tr><th>Grille</th><th>Type</th><th>Surface (m²)</th><th>Débit mini (m³/h)</th><th>Débit maxi (m³/h)</th><th>T° soufflage (°C)</th></tr></thead><tbody>${(pc.grilles || [])
+      .map((g, j) => `<tr><td>Grille ${j + 1}</td><td>${escapeHtml(g.sens || "Soufflage")}</td><td>${escapeHtml(g.surface || "")}</td><td>${escapeHtml(g.mini || "")}</td><td>${escapeHtml(g.maxi || "")}</td><td>${(g.sens || "Soufflage") === "Soufflage" ? escapeHtml(g.temp || "") : "—"}</td></tr>`).join("")}${totauxGrilles(pc.grilles)
+      .map((tot) => ligneTotal(tot, "pdf-aero-total")).join("")}</tbody></table></div>`;
+  });
+  const glob = totauxAerauliques(pieces);
+  if (pieces.length > 1 && glob.length) {
+    html += `<div class="pdf-bloc-insecable"><table class="pdf-table pdf-aero"><colgroup><col style="width:13%"><col style="width:15%"><col style="width:17%"><col style="width:19%"><col style="width:19%"><col style="width:17%"></colgroup><thead><tr class="pdf-aero-piece"><th colspan="6">Total de l'installation<span>${pieces.length} pièces</span></th></tr><tr><th colspan="3"></th><th>Débit mini (m³/h)</th><th>Débit maxi (m³/h)</th><th></th></tr></thead><tbody>${glob
+      .map((tot) => ligneTotal(tot, "pdf-aero-total pdf-aero-global")).join("")}</tbody></table></div>`;
+  }
+  return html;
+}
+
+function buildDaikinHtml(fiche, settings) {
+  const f = fiche || {};
+  let body = f.enTete ? entetePdfHtml(settings?.entreprise || {}) : "";
+  body += `<h1>${escapeHtml(f.titre || "Fiche de relevés")}</h1>`;
+  const infos = [
+    ["N° d'intervention", f.numero], ["Client", f.client], ["Adresse du site", f.site], ["Date", f.date],
+    ["Technicien", settings?.technicien?.nom],
+    ["Unité extérieure", [f.ueModele, f.ueSerie && "n° " + f.ueSerie].filter(Boolean).join(" — ")],
+    ["Unité intérieure", [f.uiModele, f.uiSerie && "n° " + f.uiSerie].filter(Boolean).join(" — ")],
+    ["Fluide frigorigène", f.fluide],
+  ].filter(([, v]) => v && String(v).trim());
+  if (infos.length) {
+    body += `<div class="pdf-bloc-insecable"><table class="pdf-table pdf-infos"><tbody>${infos
+      .map(([k, v]) => `<tr><td class="pdf-infos-cle">${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  (f.tables || []).filter((t) => t.type === "aeraulique" || (t.rows || []).length).forEach((t) => {
+    if (t.type === "aeraulique") { body += aerauliqueHtml(t); return; }
+    const titre = t.nom ? `<h3 class="pdf-table-title">${escapeHtml(t.nom)}</h3>` : "";
+    body += `<div class="pdf-bloc-insecable">${titre}<table class="pdf-table pdf-daikin"><thead><tr>${t.rows[0]
+      .map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead><tbody>${t.rows.slice(1)
+      .map((row) => `<tr>${row.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  });
+  if (String(f.observations || "").trim()) body += `<div class="pdf-bloc-insecable"><h3 class="pdf-section-title">Observations</h3><div class="pdf-texte-libre">${nl2br(String(f.observations).trim())}</div></div>`;
+  const nom = ["Daikin", f.titre, f.client, String(f.date || "").replace(/\//g, "-")].filter(Boolean).join(" - ");
+  return documentPdfHtml(escapeHtml(nom), body).replace("</style>", `  .pdf-infos-cle { width: 34%; font-weight: 600; background: #F4F6F5; }
+  .pdf-daikin th { border: 1px solid #C7D0CE; padding: 7px 9px; background: #1B2733; color: #fff; text-align: left; font-weight: 600; }
+  .pdf-daikin td:not(:first-child), .pdf-daikin th:not(:first-child) { text-align: center; }
+  .pdf-aero { margin-bottom: 10px; table-layout: fixed; width: 100%; }
+  .pdf-aero th { border: 1px solid #C7D0CE; padding: 6px 8px; background: #E9EEF2; color: #1B2733; font-weight: 600; text-align: center; }
+  .pdf-aero th:first-child { text-align: left; }
+  .pdf-aero .pdf-aero-piece th { background: #1B2733; color: #fff; text-align: left; font-size: 1.05em; }
+  .pdf-aero .pdf-aero-piece th span { float: right; font-weight: 400; font-size: 0.9em; opacity: 0.9; }
+  .pdf-aero td { text-align: center; }
+  .pdf-aero td:first-child { text-align: left; }
+  .pdf-aero .pdf-aero-total td { font-weight: 700; background: #F4F6F5; }
+  .pdf-aero .pdf-aero-total td:first-child { text-align: right; }
+  .pdf-aero .pdf-aero-global td { background: #E3F0FA; }
+</style>`);
+}
+
+function TableAeraulique({ table, onChange, onRemove }) {
+  const pieces = table.pieces || [];
+  const majPieces = (ps) => onChange({ ...table, pieces: ps });
+  const majPiece = (i, maj) => majPieces(pieces.map((pc, j) => (j === i ? { ...pc, ...maj } : pc)));
+  const majGrille = (i, k, maj) => majPiece(i, { grilles: pieces[i].grilles.map((g, j) => (j === k ? { ...g, ...maj } : g)) });
+  const glob = totauxAerauliques(pieces);
+  const texteTotal = (tot) => `${tot.mini == null ? "—" : nbFr(tot.mini)} / ${tot.maxi == null ? "—" : nbFr(tot.maxi)} m³/h`;
+  return (
+    <div className="template-table aero">
+      <div className="aero-tete">
+        <input className="aero-titre" value={table.nom || ""} onChange={(e) => onChange({ ...table, nom: e.target.value })} placeholder="Titre du tableau" aria-label="Titre du tableau" />
+        <button type="button" className="btn-ghost small" onClick={onRemove}>Supprimer le tableau</button>
+      </div>
+      {pieces.map((pc, i) => (
+        <div key={i} className="aero-piece">
+          <div className="aero-piece-champs">
+            <label>Pièce<input value={pc.nom} onChange={(e) => majPiece(i, { nom: e.target.value })} placeholder={"Pièce " + (i + 1)} /></label>
+            <label>Volume (m³)<input inputMode="decimal" value={pc.volume} onChange={(e) => majPiece(i, { volume: e.target.value })} /></label>
+            <label>Débit théorique (m³/h)<input inputMode="decimal" value={pc.debitTheo} onChange={(e) => majPiece(i, { debitTheo: e.target.value })} /></label>
+            <button type="button" className="icon-btn" title="Supprimer la pièce" onClick={() => majPieces(pieces.filter((_, j) => j !== i))}><Icon name="trash" size={14} /></button>
+          </div>
+          <div className="table-scroll">
+            <table className="editable-table aero-grilles">
+              <thead><tr><th>Grille</th><th>Type</th><th>Surface (m²)</th><th>Débit mini (m³/h)</th><th>Débit maxi (m³/h)</th><th>T° soufflage (°C)</th><th /></tr></thead>
+              <tbody>
+                {pc.grilles.map((g, k) => (
+                  <tr key={k}>
+                    <td className="aero-num">{k + 1}</td>
+                    <td>
+                      <select value={g.sens || "Soufflage"} onChange={(e) => majGrille(i, k, { sens: e.target.value })}>
+                        {SENS_GRILLE.map((x) => <option key={x}>{x}</option>)}
+                      </select>
+                    </td>
+                    <td><input inputMode="decimal" value={g.surface} onChange={(e) => majGrille(i, k, { surface: e.target.value })} /></td>
+                    <td><input inputMode="decimal" value={g.mini} onChange={(e) => majGrille(i, k, { mini: e.target.value })} /></td>
+                    <td><input inputMode="decimal" value={g.maxi} onChange={(e) => majGrille(i, k, { maxi: e.target.value })} /></td>
+                    <td>{(g.sens || "Soufflage") === "Soufflage"
+                      ? <input inputMode="decimal" value={g.temp || ""} onChange={(e) => majGrille(i, k, { temp: e.target.value })} />
+                      : <span className="aero-sans">—</span>}</td>
+                    <td className="table-row-actions"><button type="button" className="icon-btn" title="Supprimer la grille" onClick={() => majPiece(i, { grilles: pc.grilles.filter((_, j) => j !== k) })}><Icon name="trash" size={13} /></button></td>
+                  </tr>
+                ))}
+                {totauxGrilles(pc.grilles).map((tot) => (
+                  <tr key={tot.sens} className="aero-total">
+                    <td colSpan={3}>Total {tot.sens.toLowerCase()} ({tot.nb} grille{tot.nb > 1 ? "s" : ""})</td>
+                    <td>{tot.mini == null ? "—" : nbFr(tot.mini)}</td>
+                    <td>{tot.maxi == null ? "—" : nbFr(tot.maxi)}</td>
+                    <td /><td />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="table-actions">
+            <button type="button" className="btn-ghost small" onClick={() => majPiece(i, { grilles: [...pc.grilles, grilleVide("Soufflage")] })}>+ Grille de soufflage</button>
+            <button type="button" className="btn-ghost small" onClick={() => majPiece(i, { grilles: [...pc.grilles, grilleVide("Reprise")] })}>+ Grille de reprise</button>
+          </div>
+        </div>
+      ))}
+      <button type="button" className="btn-ghost small" onClick={() => majPieces([...pieces, pieceVide("")])}>+ Pièce</button>
+      {pieces.length > 1 && glob.length > 0 && (
+        <div className="aero-global">
+          <strong>Total de l'installation (mini / maxi)</strong>
+          {glob.map((tot) => <span key={tot.sens}>{tot.sens} : {texteTotal(tot)}</span>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Daikin({ settings, saveSettings, clients }) {
+  const daikin = settings?.daikin || {};
+  const modeles = Array.isArray(daikin.modeles) && daikin.modeles.length ? daikin.modeles : MODELES_DAIKIN_DEFAUT;
+  const fiches = Array.isArray(daikin.fiches) ? daikin.fiches : [];
+  const [fiche, setFiche] = useState(null);
+  const [apercu, setApercu] = useState(null);
+  const [message, setMessage] = useState("");
+  const enregistrerDaikin = (maj) => saveSettings({ ...settings, daikin: { ...daikin, modeles, fiches, ...maj } });
+  const changer = (champ, valeur) => setFiche((f) => ({ ...f, [champ]: valeur }));
+  const changerTable = (i, t) => setFiche((f) => ({ ...f, tables: f.tables.map((x, j) => (j === i ? t : x)) }));
+  const dire = (t) => { setMessage(t); setTimeout(() => setMessage(""), 3000); };
+
+  const choisirClient = (nom) => {
+    const c = clients.find((x) => libelleClient(x) === nom || x.nom === nom);
+    setFiche((f) => ({ ...f, client: nom, site: f.site || (c ? [c.adresse].filter(Boolean).join(" ") : "") }));
+  };
+  const enregistrer = () => {
+    const maj = { ...fiche, majLe: Date.now() };
+    const liste = [maj, ...fiches.filter((x) => x.id !== maj.id)].slice(0, 300);
+    enregistrerDaikin({ fiches: liste });
+    setFiche(maj);
+    dire("Fiche enregistrée.");
+  };
+  const enregistrerModele = () => {
+    const nom = window.prompt("Nom du modèle :", fiche.titre || "");
+    if (!nom) return;
+    const vide = copieTables(fiche.tables).map((t) => (t.type === "aeraulique"
+      ? { ...t, pieces: t.pieces.map((pc) => ({ ...pc, volume: "", debitTheo: "", grilles: pc.grilles.map((g) => grilleVide(g.sens)) })) }
+      : { ...t, rows: t.rows.map((r, i) => (i === 0 ? r : r.map((c, j) => (j === 0 ? c : (/^(bar|°C|K|V|A|l\/min|kg|MΩ|%|Hz)$/.test(c) ? c : ""))))) }));
+    enregistrerDaikin({ modeles: [...modeles.filter((m) => m.nom !== nom), { id: "dk" + Date.now().toString(36), nom, tables: vide }] });
+    dire(`Modèle « ${nom} » enregistré.`);
+  };
+  const supprimerModele = (m) => {
+    if (!window.confirm(`Supprimer le modèle « ${m.nom} » ?`)) return;
+    enregistrerDaikin({ modeles: modeles.filter((x) => x.id !== m.id) });
+  };
+  const supprimerFiche = (x) => {
+    if (!window.confirm("Supprimer cette fiche ?")) return;
+    enregistrerDaikin({ fiches: fiches.filter((y) => y.id !== x.id) });
+    if (fiche?.id === x.id) setFiche(null);
+  };
+  const dupliquer = (x) => setFiche({ ...x, id: "fd" + Date.now().toString(36), date: aujourdhuiFr(), majLe: undefined });
+
+  return (
+    <div className="daikin">
+      <header className="page-head">
+        <h1>Daikin</h1>
+        <p>Tableaux de relevés à joindre en PDF à vos rapports Daikin</p>
+      </header>
+
+      {!fiche && (
+        <>
+          <section className="card">
+            <h3>Nouvelle fiche</h3>
+            <div className="daikin-modeles">
+              {modeles.map((m) => (
+                <div key={m.id} className="daikin-modele">
+                  <button type="button" className="daikin-modele-choix" onClick={() => setFiche(nouvelleFicheDaikin(m))}>
+                    <Icon name="report" size={18} />
+                    <span><strong>{m.nom}</strong><small>{(m.tables || []).length} tableau{(m.tables || []).length > 1 ? "x" : ""} · {(m.tables || []).map((t) => t.nom).filter(Boolean).join(", ")}</small></span>
+                  </button>
+                  <button type="button" className="icon-btn" title="Supprimer ce modèle" onClick={() => supprimerModele(m)}><Icon name="trash" size={13} /></button>
+                </div>
+              ))}
+              <button type="button" className="daikin-modele-choix vide" onClick={() => setFiche({ ...nouvelleFicheDaikin(null), tables: [{ nom: "Relevés", rows: [L("Mesure", "Valeur", "Unité"), L("", "", "")] }] })}>
+                <Icon name="plus" size={18} /><span><strong>Fiche vierge</strong><small>Un tableau vide à composer</small></span>
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <h3>Fiches enregistrées ({fiches.length})</h3>
+            {!fiches.length && <p className="hint">Aucune fiche pour l'instant.</p>}
+            <ul className="list">
+              {fiches.map((x) => (
+                <li key={x.id} className="row">
+                  <div className="clickable" style={{ flex: 1, cursor: "pointer" }} onClick={() => setFiche(x)}>
+                    <div className="row-title">{x.client || "Client non renseigné"}</div>
+                    <div className="row-sub">{x.numero ? "N° " + x.numero + " · " : ""}{x.date} · {x.titre}</div>
+                  </div>
+                  <div className="groupe-modifier">
+                    <button type="button" className="btn-ghost small" onClick={() => setApercu(buildDaikinHtml(x, settings))}>PDF</button>
+                    <button type="button" className="btn-ghost small" onClick={() => dupliquer(x)}>Dupliquer</button>
+                    <button type="button" className="icon-btn" title="Supprimer" onClick={() => supprimerFiche(x)}><Icon name="trash" size={13} /></button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
+      )}
+
+      {fiche && (
+        <section className="card daikin-fiche">
+          <div className="daikin-fiche-tete">
+            <button type="button" className="btn-ghost small" onClick={() => setFiche(null)}>← Retour</button>
+            <input className="daikin-titre" value={fiche.titre} onChange={(e) => changer("titre", e.target.value)} aria-label="Titre de la fiche" />
+          </div>
+          <div className="daikin-champs">
+            <label>N° d'intervention<input value={fiche.numero || ""} onChange={(e) => changer("numero", e.target.value)} placeholder="Numéro Daikin" /></label>
+            <label>Client
+              <input list="daikin-clients" value={fiche.client} onChange={(e) => choisirClient(e.target.value)} placeholder="Nom du client" />
+              <datalist id="daikin-clients">{clients.map((c) => <option key={c.id} value={libelleClient(c)} />)}</datalist>
+            </label>
+            <label>Adresse du site<input value={fiche.site} onChange={(e) => changer("site", e.target.value)} /></label>
+            <label>Date<input value={fiche.date} onChange={(e) => changer("date", e.target.value)} /></label>
+            <label>Unité extérieure (modèle)<input value={fiche.ueModele} onChange={(e) => changer("ueModele", e.target.value)} placeholder="Ex : ERGA06EAV3" /></label>
+            <label>N° de série UE<input value={fiche.ueSerie} onChange={(e) => changer("ueSerie", e.target.value)} /></label>
+            <label>Unité intérieure (modèle)<input value={fiche.uiModele} onChange={(e) => changer("uiModele", e.target.value)} placeholder="Ex : EHBH08E6V" /></label>
+            <label>N° de série UI<input value={fiche.uiSerie} onChange={(e) => changer("uiSerie", e.target.value)} /></label>
+            <label>Fluide<input list="daikin-fluides" value={fiche.fluide} onChange={(e) => changer("fluide", e.target.value)} placeholder="R32" />
+              <datalist id="daikin-fluides">{Object.keys(FLUIDES).map((k) => <option key={k} value={k} />)}</datalist>
+            </label>
+          </div>
+
+          {fiche.tables.map((t, i) => t.type === "aeraulique" ? (
+            <TableAeraulique key={i} table={t} onChange={(nt) => changerTable(i, nt)}
+              onRemove={() => setFiche((f) => ({ ...f, tables: f.tables.filter((_, j) => j !== i) }))} />
+          ) : (
+            <TemplateTableEditor key={i} template={t} libelleNom="Titre du tableau" libelleSuppr="Supprimer le tableau"
+              onChange={(nt) => changerTable(i, nt)}
+              onRemove={() => setFiche((f) => ({ ...f, tables: f.tables.filter((_, j) => j !== i) }))} />
+          ))}
+          <button type="button" className="btn-ghost daikin-ajout-tableau" onClick={() => setFiche((f) => ({ ...f, tables: [...f.tables, { nom: "", rows: [L("Mesure", "Valeur", "Unité"), L("", "", "")] }] }))}><Icon name="plus" size={16} /> Ajouter un tableau</button>
+          <button type="button" className="btn-ghost daikin-ajout-tableau" onClick={() => setFiche((f) => ({ ...f, tables: [...f.tables, tableAerauliqueVide()] }))}><Icon name="plus" size={16} /> Ajouter un tableau aéraulique</button>
+
+          <label className="block mt">Observations
+            <textarea rows={3} value={fiche.observations} onChange={(e) => changer("observations", e.target.value)} />
+          </label>
+          <label className="check-inline mt">
+            <input type="checkbox" checked={!!fiche.enTete} onChange={(e) => changer("enTete", e.target.checked)} />
+            Mettre mon en-tête (logo et coordonnées) en haut du PDF
+          </label>
+
+          <div className="daikin-actions">
+            <button type="button" className="btn-primary" onClick={() => setApercu(buildDaikinHtml(fiche, settings))}><Icon name="download" size={15} /> Aperçu / PDF</button>
+            <button type="button" className="btn-ghost" onClick={enregistrer}>Enregistrer la fiche</button>
+            <button type="button" className="btn-ghost" onClick={enregistrerModele}>Enregistrer comme modèle</button>
+            {message && <span className="hint montant-ttc">{message}</span>}
+          </div>
+        </section>
+      )}
+
+      {apercu && <PdfPreviewModal html={apercu} onClose={() => setApercu(null)} />}
     </div>
   );
 }
@@ -12164,22 +12515,9 @@ function PdfPreviewModal({ html, onClose }) {
   , document.body);
 }
 
-function buildReportHtml(rapportBrut, settings, clients) {
-  // Photos placées dans le texte : remises à leur place.
-  const pt = rapportBrut?.photosTexte;
-  const report = pt ? {
-    ...rapportBrut,
-    intro: htmlAvecSrcPhotos(rapportBrut.intro, pt),
-    description: htmlAvecSrcPhotos(rapportBrut.description, pt),
-    descriptionLibre: htmlAvecSrcPhotos(rapportBrut.descriptionLibre, pt),
-    conclusion: htmlAvecSrcPhotos(rapportBrut.conclusion, pt),
-    remarques: htmlAvecSrcPhotos(rapportBrut.remarques, pt),
-  } : rapportBrut;
-  const entreprise = settings?.entreprise || {};
+function entetePdfHtml(entreprise) {
   const hasLetterhead = entreprise.nom || entreprise.adresse || entreprise.codePostalVille || entreprise.telephone || entreprise.email || entreprise.siret || entreprise.logo;
-
   let body = "";
-
   if (hasLetterhead) {
     body += `<div class="pdf-letterhead">
       ${entreprise.logo ? `<img class="pdf-logo" src="${entreprise.logo}" alt="Logo" />` : ""}
@@ -12195,74 +12533,15 @@ function buildReportHtml(rapportBrut, settings, clients) {
     </div>`;
   }
 
-  body += `<h1>${escapeHtml(labelType(report.type))}</h1>`;
-  if (settings?.technicien?.nom) body += `<p><strong>Technicien :</strong> ${escapeHtml(settings.technicien.nom)}</p>`;
-  body += `<p><strong>Client :</strong> ${escapeHtml(nomAffiche(report.client, clients))}</p>`;
-  const adresseSite = adresseDuRapport(report, clients);
-  if (adresseSite) body += `<p><strong>Adresse du site :</strong> ${escapeHtml(adresseSite)}</p>`;
-  body += `<p><strong>Date :</strong> ${escapeHtml(report.date)}</p>`;
-  body += `<p><strong>Installation :</strong> ${escapeHtml(report.installation)}</p>`;
+  return body;
+}
 
-  if (report.type === "mise_en_service") {
-    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
-    body += machinesToHtml(report.machines);
-    if (report.descriptionLibre) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.descriptionLibre}</div>`;
-    body += checklistsToHtml(report);
-    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
-    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
-  } else if (report.type === "entretien") {
-    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
-    body += machinesToHtml(report.machines);
-    if (report.descriptionLibre) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.descriptionLibre}</div>`;
-    body += checklistsToHtml(report);
-    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
-    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
-  } else {
-    // Le contenu vient de l'éditeur riche interne (gras/italique/souligné), déjà en HTML de confiance.
-    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
-    body += machinesToHtml(report.machines);
-    if (report.description) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.description}</div>`;
-    body += checklistsToHtml(report);
-    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
-    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
-    if (report.pieces) body += `<p><strong>Pièces utilisées :</strong> ${escapeHtml(report.pieces)}</p>`;
-  }
-
-  // Fluide frigorigène chargé ou récupéré (traçabilité F-Gas).
-  const opsFluide = fluidesValides(report);
-  if (opsFluide.length) {
-    body += `<h3 class="pdf-section-title">Fluide frigorigène</h3><ul class="pdf-texte-libre">` + opsFluide.map((o) => {
-      const kgTxt = Number(nombreFr(o.kg)).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
-      const teq = ((nombreFr(o.kg) * (FLUIDES[o.fluide]?.prg || 0)) / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
-      return `<li>${o.operation === "charge" ? "Charge" : "Récupération"} : ${kgTxt} kg de ${escapeHtml(o.fluide)} (${teq} t éq. CO2)${o.bouteilleNumero ? ` — bouteille n° ${escapeHtml(o.bouteilleNumero)}` : ""}</li>`;
-    }).join("") + `</ul>`;
-  }
-
-  if (report.signatureTech || report.signatureClient || report.clientAbsent) {
-    body += `<div class="pdf-signatures">
-      <div><strong>Signature technicien</strong><br/>${report.signatureTech ? `<img class="pdf-sig" src="${report.signatureTech}" />` : "Non signée"}</div>
-      <div><strong>Signature client</strong><br/>${report.clientAbsent ? `<div class="pdf-client-absent">CLIENT ABSENT</div>` : report.signatureClient ? `<img class="pdf-sig" src="${report.signatureClient}" />` : "Non signée"}</div>
-    </div>`;
-  }
-
-  if (entreprise.clausePied && entreprise.clausePied.trim()) {
-    body += `<div class="pdf-footer-clause">${nl2br(entreprise.clausePied.trim())}</div>`;
-  }
-
-  if (report.photos && report.photos.length > 0) {
-    body += `<div class="pdf-photo-annex">
-      <h2 class="pdf-annex-title">Annexe — Photos de l'intervention</h2>
-      <div class="pdf-photos-grid">
-        ${report.photos.map((src) => `<div class="pdf-photo-item"><img src="${src}" /></div>`).join("")}
-      </div>
-    </div>`;
-  }
-
+function documentPdfHtml(titre, body) {
   return `<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="UTF-8" />
-<title>${escapeHtml(labelType(report.type))} — ${escapeHtml(nomAffiche(report.client, clients))}</title>
+<title>${titre}</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap');
   * { box-sizing: border-box; }
@@ -12329,6 +12608,88 @@ function buildReportHtml(rapportBrut, settings, clients) {
   <div class="pdf-page">${body}</div>
 </body>
 </html>`;
+}
+
+function buildReportHtml(rapportBrut, settings, clients) {
+  // Photos placées dans le texte : remises à leur place.
+  const pt = rapportBrut?.photosTexte;
+  const report = pt ? {
+    ...rapportBrut,
+    intro: htmlAvecSrcPhotos(rapportBrut.intro, pt),
+    description: htmlAvecSrcPhotos(rapportBrut.description, pt),
+    descriptionLibre: htmlAvecSrcPhotos(rapportBrut.descriptionLibre, pt),
+    conclusion: htmlAvecSrcPhotos(rapportBrut.conclusion, pt),
+    remarques: htmlAvecSrcPhotos(rapportBrut.remarques, pt),
+  } : rapportBrut;
+  const entreprise = settings?.entreprise || {};
+  let body = "";
+
+  body += entetePdfHtml(entreprise);
+
+  body += `<h1>${escapeHtml(labelType(report.type))}</h1>`;
+  if (settings?.technicien?.nom) body += `<p><strong>Technicien :</strong> ${escapeHtml(settings.technicien.nom)}</p>`;
+  body += `<p><strong>Client :</strong> ${escapeHtml(nomAffiche(report.client, clients))}</p>`;
+  const adresseSite = adresseDuRapport(report, clients);
+  if (adresseSite) body += `<p><strong>Adresse du site :</strong> ${escapeHtml(adresseSite)}</p>`;
+  body += `<p><strong>Date :</strong> ${escapeHtml(report.date)}</p>`;
+  body += `<p><strong>Installation :</strong> ${escapeHtml(report.installation)}</p>`;
+
+  if (report.type === "mise_en_service") {
+    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
+    body += machinesToHtml(report.machines);
+    if (report.descriptionLibre) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.descriptionLibre}</div>`;
+    body += checklistsToHtml(report);
+    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
+    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
+  } else if (report.type === "entretien") {
+    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
+    body += machinesToHtml(report.machines);
+    if (report.descriptionLibre) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.descriptionLibre}</div>`;
+    body += checklistsToHtml(report);
+    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
+    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
+  } else {
+    // Le contenu vient de l'éditeur riche interne (gras/italique/souligné), déjà en HTML de confiance.
+    if (report.intro) body += `<p class="pdf-field-label"><strong>Objet :</strong></p><div class="pdf-description">${report.intro}</div>`;
+    body += machinesToHtml(report.machines);
+    if (report.description) body += `<p class="pdf-field-label"><strong>Description :</strong></p><div class="pdf-description">${report.description}</div>`;
+    body += checklistsToHtml(report);
+    if (htmlOuVide(report.conclusion)) body += `<h3 class="pdf-section-title">Conclusion</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.conclusion)}</div>`;
+    if (htmlOuVide(report.remarques)) body += `<h3 class="pdf-section-title">Remarques</h3><div class="pdf-texte-libre pdf-description">${texteEnHtml(report.remarques)}</div>`;
+    if (report.pieces) body += `<p><strong>Pièces utilisées :</strong> ${escapeHtml(report.pieces)}</p>`;
+  }
+
+  // Fluide frigorigène chargé ou récupéré (traçabilité F-Gas).
+  const opsFluide = fluidesValides(report);
+  if (opsFluide.length) {
+    body += `<h3 class="pdf-section-title">Fluide frigorigène</h3><ul class="pdf-texte-libre">` + opsFluide.map((o) => {
+      const kgTxt = Number(nombreFr(o.kg)).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
+      const teq = ((nombreFr(o.kg) * (FLUIDES[o.fluide]?.prg || 0)) / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
+      return `<li>${o.operation === "charge" ? "Charge" : "Récupération"} : ${kgTxt} kg de ${escapeHtml(o.fluide)} (${teq} t éq. CO2)${o.bouteilleNumero ? ` — bouteille n° ${escapeHtml(o.bouteilleNumero)}` : ""}</li>`;
+    }).join("") + `</ul>`;
+  }
+
+  if (report.signatureTech || report.signatureClient || report.clientAbsent) {
+    body += `<div class="pdf-signatures">
+      <div><strong>Signature technicien</strong><br/>${report.signatureTech ? `<img class="pdf-sig" src="${report.signatureTech}" />` : "Non signée"}</div>
+      <div><strong>Signature client</strong><br/>${report.clientAbsent ? `<div class="pdf-client-absent">CLIENT ABSENT</div>` : report.signatureClient ? `<img class="pdf-sig" src="${report.signatureClient}" />` : "Non signée"}</div>
+    </div>`;
+  }
+
+  if (entreprise.clausePied && entreprise.clausePied.trim()) {
+    body += `<div class="pdf-footer-clause">${nl2br(entreprise.clausePied.trim())}</div>`;
+  }
+
+  if (report.photos && report.photos.length > 0) {
+    body += `<div class="pdf-photo-annex">
+      <h2 class="pdf-annex-title">Annexe — Photos de l'intervention</h2>
+      <div class="pdf-photos-grid">
+        ${report.photos.map((src) => `<div class="pdf-photo-item"><img src="${src}" /></div>`).join("")}
+      </div>
+    </div>`;
+  }
+
+  return documentPdfHtml(`${escapeHtml(labelType(report.type))} — ${escapeHtml(nomAffiche(report.client, clients))}`, body);
 }
 
 /* ---------- PDF du contrat de maintenance ----------
@@ -13202,6 +13563,35 @@ html.accueil-ouvert .app, html.accueil-ouvert .fond-degrade, html.accueil-ouvert
 .machine-editor-card .machine-editor { margin-top: 14px; }
 .unit-block { padding: 12px; background: var(--carte); border: 1px solid var(--trait-clair); border-radius: 8px; margin-bottom: 10px; }
 
+.aero-tete { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.aero-titre { flex: 1; font-weight: 700; }
+.aero-piece { border: 1px solid var(--trait); border-radius: 12px; padding: 10px; margin-bottom: 10px; }
+.aero-piece-champs { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; margin-bottom: 8px; }
+.aero-piece-champs label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; min-width: 0; }
+.aero-piece-champs input { width: 100%; box-sizing: border-box; }
+.aero-grilles select { width: 100%; min-width: 120px; }
+.aero-num { text-align: center; width: 48px; }
+.aero-sans { display: block; text-align: center; opacity: 0.5; }
+.aero-total td { font-weight: 700; text-align: left; padding: 6px 8px 6px 18px; }
+.aero-total td:first-child { text-align: right; }
+.aero-global { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--surface-2, rgba(255,255,255,0.05)); }
+.aero-global strong { width: 100%; }
+@media (max-width: 640px) { .aero-piece-champs { grid-template-columns: 1fr 1fr; } .aero-piece-champs label:first-child { grid-column: 1 / -1; } }
+.daikin-ajout-tableau { width: 100%; justify-content: center; border-style: dashed; margin: 4px 0 12px; }
+.daikin-modeles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.daikin-modele { display: flex; align-items: stretch; gap: 4px; }
+.daikin-modele .icon-btn { align-self: center; }
+.daikin-modele-choix { flex: 1; display: flex; align-items: center; gap: 12px; text-align: left; font: inherit; color: var(--encre); background: var(--carte); border: 1.5px solid var(--trait); border-radius: 14px; padding: 14px; cursor: pointer; }
+.daikin-modele-choix:hover { border-color: var(--bleu); }
+.daikin-modele-choix > svg { color: var(--bleu); flex-shrink: 0; }
+.daikin-modele-choix span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.daikin-modele-choix small { font-size: 12.5px; color: var(--encre-5, #888); }
+.daikin-modele-choix.vide { border-style: dashed; }
+.daikin-fiche-tete { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.daikin-titre { flex: 1; min-width: 200px; font-size: 18px; font-weight: 700; }
+.daikin-champs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; margin-bottom: 16px; }
+.daikin-fiche .table-editor { margin: 16px 0; padding-top: 12px; border-top: 1px solid var(--trait); }
+.daikin-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 18px; }
 .filtres-contrat { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
 .filtre-contrat { display: flex; align-items: center; gap: 12px; text-align: left; font: inherit; color: var(--encre); background: var(--carte); border: 1.5px solid var(--trait); border-radius: 16px; padding: 14px 16px; cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .1s; }
 .filtre-contrat:active { transform: scale(.985); }
