@@ -1531,6 +1531,7 @@ function AppContenu() {
   // pas encore lancé), le reste de l'application fonctionne normalement.
   const { items: fournisseurs, upsert: upsertFournisseur, remove: removeFournisseur, error: erreurFournisseurs } = useSyncedCollection("fournisseurs", initialFournisseurs);
   const { items: bouteilles, upsert: upsertBouteille, remove: removeBouteille, error: erreurBouteilles } = useSyncedCollection("bouteilles", []);
+  const { items: fichesDaikin, upsert: upsertFicheDaikin, remove: removeFicheDaikin, loading: loadingFichesDaikin, error: erreurFichesDaikin } = useSyncedCollection("fiches_daikin", []);
   const { items: mouvementsFluide, upsert: upsertMouvementFluide, remove: removeMouvementFluide, error: erreurMouvementsFluide } = useSyncedCollection("mouvements_fluide", []);
   // Rangement automatique des rapports validés et des contrats dans OneDrive.
   const oneDrive = useRangementOneDrive({ reports: reportsRaw, clients, settings, upsertReport, upsertClient });
@@ -2284,6 +2285,7 @@ function AppContenu() {
 
         {tab === "clients" && (
           <Clients
+            fichesDaikin={[...fichesDaikin, ...((settings?.daikin?.fiches || []).filter((x) => !fichesDaikin.some((y) => y.id === x.id)))]}
             clients={clients}
             showForm={showClientForm}
             setShowForm={setShowClientForm}
@@ -2348,7 +2350,9 @@ function AppContenu() {
           />
         )}
 
-        {tab === "daikin" && <Daikin settings={settings} saveSettings={saveSettings} clients={clients} />}
+        {tab === "daikin" && <Daikin settings={settings} saveSettings={saveSettings} clients={clients}
+          fichesTable={fichesDaikin} upsertFiche={upsertFicheDaikin} removeFiche={removeFicheDaikin}
+          tableChargee={!loadingFichesDaikin} erreurTable={erreurFichesDaikin} />}
 
         {tab === "fluides" && (
           <FluidesFrigorigenes
@@ -6125,6 +6129,27 @@ function totauxGrilles(grilles) {
 }
 const totauxAerauliques = (pieces) => totauxGrilles((pieces || []).flatMap((pc) => pc.grilles || []));
 
+/* Relevés de fonctionnement : un bloc « Unité » (températures d'eau, Delta T
+   calculé) puis un bloc par circuit frigorifique. Chaque bloc peut recevoir
+   des lignes en plus. */
+const CHAMPS_UNITE = [["text", "T° extérieure", "°C"], ["depart", "T° départ d'eau", "°C"], ["retour", "T° retour d'eau", "°C"]];
+const CHAMPS_CIRCUIT = [
+  ["capacite", "Capacité", "%"], ["pEvap", "P évaporation", "kPa"], ["pCond", "P condensation", "kPa"],
+  ["tEvap", "T° évaporation", "°C"], ["tCond", "T° condensation", "°C"], ["tAsp", "T° aspiration", "°C"],
+  ["tRef", "T° refoulement", "°C"], ["ssh", "SSH (surchauffe aspiration)", "dK"], ["dsh", "DSH (surchauffe refoulement)", "dK"],
+  ["exv", "Position EXV", "%"], ["fan", "Vitesse ventilateur", "%"],
+];
+const circuitVide = (n) => ({ nom: "Circuit " + n, valeurs: {}, extras: [] });
+const uniteVide = (n) => ({ nom: n > 1 ? "Unité " + n : "Unité", valeurs: {}, extras: [] });
+const tableFonctionnementVide = () => ({ type: "fonctionnement", nom: "Relevés de fonctionnement", unites: [uniteVide(1)], circuits: [circuitVide(1)] });
+// Anciennes fiches : un seul bloc « unite ».
+const unitesDe = (t) => (Array.isArray(t?.unites) ? t.unites : t?.unite ? [{ nom: "Unité", ...t.unite }] : []);
+const deltaTUnite = (v) => {
+  const d = nombreAero(v?.depart), r = nombreAero(v?.retour);
+  return d == null || r == null ? null : Math.abs(d - r);
+};
+const copieBloc = (b, vider) => ({ ...b, valeurs: vider ? {} : { ...(b?.valeurs || {}) }, extras: (b?.extras || []).map((x) => ({ ...x, valeur: vider ? "" : x.valeur })) });
+
 const L = (...cellules) => cellules;
 const MODELES_DAIKIN_DEFAUT = [
   {
@@ -6144,6 +6169,10 @@ const MODELES_DAIKIN_DEFAUT = [
     ],
   },
   {
+    id: "dk-fonctionnement", nom: "Relevés de fonctionnement (PAC)",
+    tables: [tableFonctionnementVide()],
+  },
+  {
     id: "dk-aeraulique", nom: "Relevés aérauliques (gainable / VMC)",
     tables: [tableAerauliqueVide(["Séjour", "Chambre 1", "Chambre 2"])],
   },
@@ -6155,7 +6184,9 @@ const MODELES_DAIKIN_DEFAUT = [
     ],
   },
 ];
-const copieTables = (tables) => (tables || []).map((t) => (t.type === "aeraulique"
+const copieTables = (tables) => (tables || []).map((t) => (t.type === "fonctionnement"
+  ? { type: "fonctionnement", nom: t.nom || "", unites: unitesDe(t).map((u) => copieBloc(u)), circuits: (t.circuits || []).map((c) => copieBloc(c)) }
+  : t.type === "aeraulique"
   ? { type: "aeraulique", nom: t.nom || "", pieces: (t.pieces || []).map((pc) => ({ ...pc, grilles: (pc.grilles || []).map((g) => ({ ...g })) })) }
   : { nom: t.nom || "", rows: (t.rows || []).map((r) => [...r]) }));
 
@@ -6167,6 +6198,28 @@ function nouvelleFicheDaikin(modele) {
     ueModele: "", ueSerie: "", uiModele: "", uiSerie: "", fluide: "",
     tables: copieTables(modele?.tables), observations: "", enTete: false,
   };
+}
+
+function fonctionnementHtml(t) {
+  const cg = '<colgroup><col style="width:52%"><col style="width:30%"><col style="width:18%"></colgroup>';
+  const bloc = (titre, sousTitre, champs, b, avant = []) => {
+    const v = b?.valeurs || {};
+    const lignes = [...avant, ...champs.map(([k, lib, u]) => [lib, v[k], u]), ...(b?.extras || []).map((x) => [x.libelle, x.valeur, x.unite])]
+      .filter(([lib, val]) => String(val ?? "").trim() !== "" || (lib && lib.startsWith("__")));
+    if (!lignes.length) return "";
+    return `<div class="pdf-bloc-insecable"><table class="pdf-table pdf-aero pdf-fct">${cg}<thead>
+      <tr class="pdf-aero-piece"><th colspan="3">${escapeHtml(titre)}${sousTitre ? `<span>${escapeHtml(sousTitre)}</span>` : ""}</th></tr>
+      <tr><th>Mesure</th><th>Valeur</th><th>Unité</th></tr></thead><tbody>${lignes
+      .map(([lib, val, u, gras]) => `<tr${gras ? ' class="pdf-aero-total"' : ""}><td>${escapeHtml(lib || "")}</td><td>${escapeHtml(val ?? "")}</td><td>${escapeHtml(u || "")}</td></tr>`).join("")}</tbody></table></div>`;
+  };
+  let html = t.nom ? `<h3 class="pdf-table-title">${escapeHtml(t.nom)}</h3>` : "";
+  unitesDe(t).forEach((un, i) => {
+    const dt = deltaTUnite(un.valeurs);
+    const uniteHtml = bloc(un.nom || "Unité " + (i + 1), "", CHAMPS_UNITE, un);
+    html += dt == null ? uniteHtml : uniteHtml.replace("</tbody>", `<tr class="pdf-aero-total"><td>Delta T</td><td>${nbFr(dt)}</td><td>K</td></tr></tbody>`);
+  });
+  (t.circuits || []).forEach((c, i) => { html += bloc(c.nom || "Circuit " + (i + 1), "", CHAMPS_CIRCUIT, c); });
+  return html;
 }
 
 function aerauliqueHtml(t) {
@@ -6205,8 +6258,9 @@ function buildDaikinHtml(fiche, settings) {
     body += `<div class="pdf-bloc-insecable"><table class="pdf-table pdf-infos"><tbody>${infos
       .map(([k, v]) => `<tr><td class="pdf-infos-cle">${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join("")}</tbody></table></div>`;
   }
-  (f.tables || []).filter((t) => t.type === "aeraulique" || (t.rows || []).length).forEach((t) => {
+  (f.tables || []).filter((t) => t.type === "aeraulique" || t.type === "fonctionnement" || (t.rows || []).length).forEach((t) => {
     if (t.type === "aeraulique") { body += aerauliqueHtml(t); return; }
+    if (t.type === "fonctionnement") { body += fonctionnementHtml(t); return; }
     const titre = t.nom ? `<h3 class="pdf-table-title">${escapeHtml(t.nom)}</h3>` : "";
     body += `<div class="pdf-bloc-insecable">${titre}<table class="pdf-table pdf-daikin"><thead><tr>${t.rows[0]
       .map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead><tbody>${t.rows.slice(1)
@@ -6227,7 +6281,75 @@ function buildDaikinHtml(fiche, settings) {
   .pdf-aero .pdf-aero-total td { font-weight: 700; background: #F4F6F5; }
   .pdf-aero .pdf-aero-total td:first-child { text-align: right; }
   .pdf-aero .pdf-aero-global td { background: #E3F0FA; }
+  .pdf-fct td:first-child { text-align: left; }
+  .pdf-fct .pdf-aero-total td:first-child { text-align: left; }
 </style>`);
+}
+
+function BlocFonctionnement({ titre, onTitre, champs, bloc, onChange, onRemove, apres }) {
+  const v = bloc?.valeurs || {};
+  const extras = bloc?.extras || [];
+  const majV = (k, val) => onChange({ ...bloc, valeurs: { ...v, [k]: val } });
+  const majX = (i, maj) => onChange({ ...bloc, extras: extras.map((x, j) => (j === i ? { ...x, ...maj } : x)) });
+  return (
+    <div className="aero-piece fct-bloc">
+      <div className="fct-tete">
+        {onTitre ? <input className="fct-titre" value={titre} onChange={(e) => onTitre(e.target.value)} aria-label="Nom du circuit" /> : <strong className="fct-titre-fixe">{titre}</strong>}
+        {onRemove && <button type="button" className="icon-btn" title="Supprimer" onClick={onRemove}><Icon name="trash" size={14} /></button>}
+      </div>
+      <table className="editable-table fct-table">
+        <tbody>
+          {champs.map(([k, lib, u]) => (
+            <tr key={k}>
+              <td className="fct-lib">{lib}</td>
+              <td><input inputMode="decimal" value={v[k] || ""} onChange={(e) => majV(k, e.target.value)} /></td>
+              <td className="fct-unite">{u}</td>
+              <td />
+            </tr>
+          ))}
+          {extras.map((x, i) => (
+            <tr key={"x" + i}>
+              <td><input value={x.libelle} onChange={(e) => majX(i, { libelle: e.target.value })} placeholder="Mesure" /></td>
+              <td><input inputMode="decimal" value={x.valeur} onChange={(e) => majX(i, { valeur: e.target.value })} /></td>
+              <td><input className="fct-unite-input" value={x.unite} onChange={(e) => majX(i, { unite: e.target.value })} placeholder="Unité" /></td>
+              <td className="table-row-actions"><button type="button" className="icon-btn" title="Supprimer la ligne" onClick={() => onChange({ ...bloc, extras: extras.filter((_, j) => j !== i) })}><Icon name="trash" size={13} /></button></td>
+            </tr>
+          ))}
+          {apres}
+        </tbody>
+      </table>
+      <button type="button" className="btn-ghost small" onClick={() => onChange({ ...bloc, extras: [...extras, { libelle: "", valeur: "", unite: "" }] })}>+ Ligne</button>
+    </div>
+  );
+}
+
+function TableFonctionnement({ table, onChange, onRemove }) {
+  const circuits = table.circuits || [];
+  const unites = unitesDe(table);
+  const majUnite = (i, u) => onChange({ ...table, unite: undefined, unites: unites.map((x, j) => (j === i ? u : x)) });
+  const majCircuit = (i, c) => onChange({ ...table, circuits: circuits.map((x, j) => (j === i ? c : x)) });
+  return (
+    <div className="template-table aero">
+      <div className="aero-tete">
+        <input className="aero-titre" value={table.nom || ""} onChange={(e) => onChange({ ...table, nom: e.target.value })} placeholder="Titre du tableau" aria-label="Titre du tableau" />
+        <button type="button" className="btn-ghost small" onClick={onRemove}>Supprimer le tableau</button>
+      </div>
+      {unites.map((un, i) => {
+        const dt = deltaTUnite(un.valeurs);
+        return (
+          <BlocFonctionnement key={"u" + i} titre={un.nom} onTitre={(nom) => majUnite(i, { ...un, nom })} champs={CHAMPS_UNITE} bloc={un}
+            onChange={(nu) => majUnite(i, nu)} onRemove={() => onChange({ ...table, unite: undefined, unites: unites.filter((_, j) => j !== i) })}
+            apres={<tr className="aero-total"><td className="fct-lib">Delta T (calculé)</td><td>{dt == null ? "—" : nbFr(dt)}</td><td className="fct-unite">K</td><td /></tr>} />
+        );
+      })}
+      <button type="button" className="btn-ghost small fct-ajout" onClick={() => onChange({ ...table, unite: undefined, unites: [...unites, uniteVide(unites.length + 1)] })}>+ Unité</button>
+      {circuits.map((c, i) => (
+        <BlocFonctionnement key={i} titre={c.nom} onTitre={(nom) => majCircuit(i, { ...c, nom })} champs={CHAMPS_CIRCUIT} bloc={c}
+          onChange={(nc) => majCircuit(i, nc)} onRemove={() => onChange({ ...table, circuits: circuits.filter((_, j) => j !== i) })} />
+      ))}
+      <button type="button" className="btn-ghost small" onClick={() => onChange({ ...table, circuits: [...circuits, circuitVide(circuits.length + 1)] })}>+ Circuit</button>
+    </div>
+  );
 }
 
 function TableAeraulique({ table, onChange, onRemove }) {
@@ -6300,33 +6422,51 @@ function TableAeraulique({ table, onChange, onRemove }) {
   );
 }
 
-function Daikin({ settings, saveSettings, clients }) {
+function Daikin({ settings, saveSettings, clients, fichesTable, upsertFiche, removeFiche, tableChargee, erreurTable }) {
   const daikin = settings?.daikin || {};
   const modeles = Array.isArray(daikin.modeles) && daikin.modeles.length ? daikin.modeles : MODELES_DAIKIN_DEFAUT;
-  const fiches = Array.isArray(daikin.fiches) ? daikin.fiches : [];
+  const fichesReglages = Array.isArray(daikin.fiches) ? daikin.fiches : [];
+  /* Les fiches sont gardées dans leur propre table (fiches_daikin), sans
+     limite. Tant que la table n'existe pas, elles restent dans les
+     paramètres comme avant. */
+  const avecTable = !!upsertFiche && !erreurTable;
+  const fiches = (avecTable ? [...(fichesTable || []), ...fichesReglages.filter((x) => !(fichesTable || []).some((y) => y.id === x.id))] : fichesReglages)
+    .slice().sort((a, b) => (b.majLe || 0) - (a.majLe || 0));
+  const [recherche, setRecherche] = useState("");
+  const migration = useRef(false);
+  useEffect(() => {
+    if (!avecTable || !tableChargee || migration.current || !fichesReglages.length) return;
+    migration.current = true;
+    fichesReglages.forEach((x) => upsertFiche(x));
+    saveSettings({ ...settings, daikin: { ...daikin, modeles, fiches: [] } });
+  }, [avecTable, tableChargee, fichesReglages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const q = recherche.trim().toLowerCase();
+  const fichesAffichees = q ? fiches.filter((x) => [x.client, x.numero, x.titre, x.site, x.date].some((v) => String(v || "").toLowerCase().includes(q))) : fiches;
   const [fiche, setFiche] = useState(null);
   const [apercu, setApercu] = useState(null);
   const [message, setMessage] = useState("");
-  const enregistrerDaikin = (maj) => saveSettings({ ...settings, daikin: { ...daikin, modeles, fiches, ...maj } });
+  const enregistrerDaikin = (maj) => saveSettings({ ...settings, daikin: { ...daikin, modeles, fiches: fichesReglages, ...maj } });
   const changer = (champ, valeur) => setFiche((f) => ({ ...f, [champ]: valeur }));
   const changerTable = (i, t) => setFiche((f) => ({ ...f, tables: f.tables.map((x, j) => (j === i ? t : x)) }));
   const dire = (t) => { setMessage(t); setTimeout(() => setMessage(""), 3000); };
 
   const choisirClient = (nom) => {
     const c = clients.find((x) => libelleClient(x) === nom || x.nom === nom);
-    setFiche((f) => ({ ...f, client: nom, site: f.site || (c ? [c.adresse].filter(Boolean).join(" ") : "") }));
+    setFiche((f) => ({ ...f, client: nom, clientId: c ? c.id : undefined, site: f.site || (c ? [c.adresse].filter(Boolean).join(" ") : "") }));
   };
   const enregistrer = () => {
     const maj = { ...fiche, majLe: Date.now() };
-    const liste = [maj, ...fiches.filter((x) => x.id !== maj.id)].slice(0, 300);
-    enregistrerDaikin({ fiches: liste });
+    if (avecTable) upsertFiche(maj);
+    else enregistrerDaikin({ fiches: [maj, ...fichesReglages.filter((x) => x.id !== maj.id)] });
     setFiche(maj);
     dire("Fiche enregistrée.");
   };
   const enregistrerModele = () => {
     const nom = window.prompt("Nom du modèle :", fiche.titre || "");
     if (!nom) return;
-    const vide = copieTables(fiche.tables).map((t) => (t.type === "aeraulique"
+    const vide = copieTables(fiche.tables).map((t) => (t.type === "fonctionnement"
+      ? { ...t, unites: t.unites.map((u) => copieBloc(u, true)), circuits: t.circuits.map((c) => copieBloc(c, true)) }
+      : t.type === "aeraulique"
       ? { ...t, pieces: t.pieces.map((pc) => ({ ...pc, volume: "", debitTheo: "", grilles: pc.grilles.map((g) => grilleVide(g.sens)) })) }
       : { ...t, rows: t.rows.map((r, i) => (i === 0 ? r : r.map((c, j) => (j === 0 ? c : (/^(bar|°C|K|V|A|l\/min|kg|MΩ|%|Hz)$/.test(c) ? c : ""))))) }));
     enregistrerDaikin({ modeles: [...modeles.filter((m) => m.nom !== nom), { id: "dk" + Date.now().toString(36), nom, tables: vide }] });
@@ -6338,7 +6478,8 @@ function Daikin({ settings, saveSettings, clients }) {
   };
   const supprimerFiche = (x) => {
     if (!window.confirm("Supprimer cette fiche ?")) return;
-    enregistrerDaikin({ fiches: fiches.filter((y) => y.id !== x.id) });
+    if (avecTable && (fichesTable || []).some((y) => y.id === x.id)) removeFiche(x.id);
+    if (fichesReglages.some((y) => y.id === x.id)) enregistrerDaikin({ fiches: fichesReglages.filter((y) => y.id !== x.id) });
     if (fiche?.id === x.id) setFiche(null);
   };
   const dupliquer = (x) => setFiche({ ...x, id: "fd" + Date.now().toString(36), date: aujourdhuiFr(), majLe: undefined });
@@ -6372,9 +6513,14 @@ function Daikin({ settings, saveSettings, clients }) {
 
           <section className="card">
             <h3>Fiches enregistrées ({fiches.length})</h3>
+            {erreurTable && <p className="hint">Les fiches sont gardées dans les paramètres en attendant la table « fiches_daikin » (fichier daikin.sql à exécuter dans Supabase).</p>}
+            {fiches.length > 0 && (
+              <input className="daikin-recherche" type="search" value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Rechercher un client, un n° d'intervention…" />
+            )}
             {!fiches.length && <p className="hint">Aucune fiche pour l'instant.</p>}
+            {q && !fichesAffichees.length && <p className="hint">Aucune fiche ne correspond.</p>}
             <ul className="list">
-              {fiches.map((x) => (
+              {fichesAffichees.map((x) => (
                 <li key={x.id} className="row">
                   <div className="clickable" style={{ flex: 1, cursor: "pointer" }} onClick={() => setFiche(x)}>
                     <div className="row-title">{x.client || "Client non renseigné"}</div>
@@ -6415,7 +6561,10 @@ function Daikin({ settings, saveSettings, clients }) {
             </label>
           </div>
 
-          {fiche.tables.map((t, i) => t.type === "aeraulique" ? (
+          {fiche.tables.map((t, i) => t.type === "fonctionnement" ? (
+            <TableFonctionnement key={i} table={t} onChange={(nt) => changerTable(i, nt)}
+              onRemove={() => setFiche((f) => ({ ...f, tables: f.tables.filter((_, j) => j !== i) }))} />
+          ) : t.type === "aeraulique" ? (
             <TableAeraulique key={i} table={t} onChange={(nt) => changerTable(i, nt)}
               onRemove={() => setFiche((f) => ({ ...f, tables: f.tables.filter((_, j) => j !== i) }))} />
           ) : (
@@ -6425,6 +6574,7 @@ function Daikin({ settings, saveSettings, clients }) {
           ))}
           <button type="button" className="btn-ghost daikin-ajout-tableau" onClick={() => setFiche((f) => ({ ...f, tables: [...f.tables, { nom: "", rows: [L("Mesure", "Valeur", "Unité"), L("", "", "")] }] }))}><Icon name="plus" size={16} /> Ajouter un tableau</button>
           <button type="button" className="btn-ghost daikin-ajout-tableau" onClick={() => setFiche((f) => ({ ...f, tables: [...f.tables, tableAerauliqueVide()] }))}><Icon name="plus" size={16} /> Ajouter un tableau aéraulique</button>
+          <button type="button" className="btn-ghost daikin-ajout-tableau" onClick={() => setFiche((f) => ({ ...f, tables: [...f.tables, tableFonctionnementVide()] }))}><Icon name="plus" size={16} /> Ajouter un tableau de fonctionnement</button>
 
           <label className="block mt">Observations
             <textarea rows={3} value={fiche.observations} onChange={(e) => changer("observations", e.target.value)} />
@@ -8967,7 +9117,7 @@ function MachineBlock({ machine }) {
   );
 }
 
-function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, reports, devisAFaire, devisEnCours, facturation, onOpenReport, onNavigate, focusClient, onDeleteFacturation, onImpayer, settings }) {
+function Clients({ fichesDaikin = [], clients, showForm, setShowForm, onAdd, onUpdate, onDelete, reports, devisAFaire, devisEnCours, facturation, onOpenReport, onNavigate, focusClient, onDeleteFacturation, onImpayer, settings }) {
   const [recherche, setRecherche] = useState("");
 
   // Tri alphabétique sur le libellé réellement affiché — la raison sociale pour
@@ -9154,7 +9304,7 @@ function Clients({ clients, showForm, setShowForm, onAdd, onUpdate, onDelete, re
       )}
 
       {client && (
-        <ClientHistory client={client} reports={reports} devisAFaire={devisAFaire} devisEnCours={devisEnCours} facturation={facturation} onOpenReport={onOpenReport} onNavigate={onNavigate} onDeleteFacturation={onDeleteFacturation} onImpayer={onImpayer} />
+        <ClientHistory client={client} fichesDaikin={fichesDaikin} settings={settings} reports={reports} devisAFaire={devisAFaire} devisEnCours={devisEnCours} facturation={facturation} onOpenReport={onOpenReport} onNavigate={onNavigate} onDeleteFacturation={onDeleteFacturation} onImpayer={onImpayer} />
       )}
 
       {showForm && (
@@ -9395,18 +9545,44 @@ function ClientFiche({ client, reports, ouverte, onToggle, showMachines, setShow
   );
 }
 
-function ClientHistory({ client, reports, devisAFaire, devisEnCours, facturation, onOpenReport, onNavigate, onDeleteFacturation, onImpayer }) {
+/* Fiches Daikin d'un client : reliées par son identifiant (fiches récentes)
+   ou, à défaut, par son nom. */
+const fichesDaikinDuClient = (fiches, client) => (fiches || [])
+  .filter((f) => (f.clientId && f.clientId === client.id) || (!f.clientId && f.client && (f.client === client.nom || f.client === libelleClient(client))))
+  .sort((a, b) => (b.majLe || 0) - (a.majLe || 0));
+
+function ClientHistory({ client, fichesDaikin, settings, reports, devisAFaire, devisEnCours, facturation, onOpenReport, onNavigate, onDeleteFacturation, onImpayer }) {
   const clientReports = reports.filter((r) => r.client === client.nom);
   const clientDevisAFaire = devisAFaire.filter((d) => d.client === client.nom);
   const clientDevisEnCours = devisEnCours.filter((d) => d.client === client.nom);
   const clientFacturation = facturation.filter((f) => f.client === client.nom);
   const hasDevis = clientDevisAFaire.length > 0 || clientDevisEnCours.length > 0;
-  const hasHistory = clientReports.length > 0 || hasDevis || clientFacturation.length > 0;
+  const clientFichesDaikin = fichesDaikinDuClient(fichesDaikin, client);
+  const [apercuDaikin, setApercuDaikin] = useState(null);
+  const hasHistory = clientReports.length > 0 || hasDevis || clientFacturation.length > 0 || clientFichesDaikin.length > 0;
 
   return (
     <section className="card">
       <h3>Historique — {libelleClient(client)}</h3>
       {!hasHistory && <p className="empty">Aucun historique pour ce client.</p>}
+
+      {clientFichesDaikin.length > 0 && (
+        <>
+          <h4 className="mt">Fiches Daikin ({clientFichesDaikin.length})</h4>
+          <ul className="list">
+            {clientFichesDaikin.map((f) => (
+              <li key={f.id} className="row clickable" onClick={() => setApercuDaikin(buildDaikinHtml(f, settings))} title="Voir le PDF">
+                <div>
+                  <div className="row-title">{f.titre}</div>
+                  <div className="row-sub">{f.numero ? "N° " + f.numero + " · " : ""}{f.date}</div>
+                </div>
+                <span className="pill pill-muted">PDF</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {apercuDaikin && <PdfPreviewModal html={apercuDaikin} onClose={() => setApercuDaikin(null)} />}
 
       {clientReports.length > 0 && (
         <>
@@ -13577,6 +13753,17 @@ html.accueil-ouvert .app, html.accueil-ouvert .fond-degrade, html.accueil-ouvert
 .aero-global { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--surface-2, rgba(255,255,255,0.05)); }
 .aero-global strong { width: 100%; }
 @media (max-width: 640px) { .aero-piece-champs { grid-template-columns: 1fr 1fr; } .aero-piece-champs label:first-child { grid-column: 1 / -1; } }
+.fct-tete { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.fct-titre { flex: 1; font-weight: 700; }
+.fct-ajout { display: block; margin: 0 0 12px; }
+.fct-titre-fixe { flex: 1; font-size: 1.05em; padding: 6px 2px; }
+.fct-table { width: 100%; margin-bottom: 6px; }
+.fct-table td { padding: 3px 4px; }
+.fct-table .aero-total td, .fct-table .aero-total td:first-child { text-align: left; padding: 8px 4px; }
+.fct-lib { width: 50%; }
+.fct-unite { width: 70px; opacity: 0.8; }
+.fct-unite-input { width: 70px; }
+.daikin-recherche { width: 100%; box-sizing: border-box; margin-bottom: 10px; }
 .daikin-ajout-tableau { width: 100%; justify-content: center; border-style: dashed; margin: 4px 0 12px; }
 .daikin-modeles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .daikin-modele { display: flex; align-items: stretch; gap: 4px; }
