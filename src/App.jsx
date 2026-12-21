@@ -584,6 +584,24 @@ function ecrireStockage(cle, valeur) {
     else localStorage.setItem(cle, JSON.stringify(valeur));
   } catch (_e) { /* stockage indisponible : tant pis */ }
 }
+/* Conversation avec l'assistant gardée sur l'appareil (une semaine au plus
+   sans y toucher) : fermer l'application ne fait rien perdre. */
+const CLE_CONVERSATION_ASSISTANT = "techni-pac-assistant-conversation";
+const CLE_SAISIE_ASSISTANT = "techni-pac-assistant-saisie";
+const DUREE_CONVERSATION_ASSISTANT = 7 * 24 * 3600 * 1000;
+function conversationAssistantEnregistree() {
+  const c = lireStockage(CLE_CONVERSATION_ASSISTANT, null);
+  if (!c || !Array.isArray(c.messages) || Date.now() - (c.majLe || 0) > DUREE_CONVERSATION_ASSISTANT) return { messages: [], actions: [] };
+  return { messages: c.messages, actions: Array.isArray(c.actions) ? c.actions : [] };
+}
+const heureMessage = (t) => { if (!t) return ""; const d = new Date(t); return `${d.getHours()}h${String(d.getMinutes()).padStart(2, "0")}`; };
+const SUGGESTIONS_ICONES = ["assistant", "calendar", "quote", "invoice"];
+// Petit avatar rond de l'assistant, aux couleurs de l'application.
+const AvatarAssistant = ({ grand = false }) => (
+  <span className={"assistant-avatar" + (grand ? " avatar-grand" : "")} aria-hidden="true"><Icon name="assistant" size={grand ? 24 : 15} /></span>
+);
+const salutation = () => (new Date().getHours() >= 18 || new Date().getHours() < 5 ? "Bonsoir" : "Bonjour");
+
 function lireIncidents() { return lireStockage(CLE_JOURNAL, []); }
 function noterIncident(type, message, detail = "") {
   const liste = lireIncidents();
@@ -1566,8 +1584,15 @@ function AppContenu() {
 
   // Conversation avec l'assistant, conservée ici pour ne pas être perdue
   // quand on passe d'un onglet à l'autre.
-  const [assistantMessages, setAssistantMessages] = useState([]);
-  const [assistantActions, setAssistantActions] = useState([]);
+  // Elle est aussi gardée sur l'appareil : en rouvrant l'application, on
+  // retrouve la conversation et les propositions encore à valider.
+  const [assistantMessages, setAssistantMessages] = useState(() => conversationAssistantEnregistree().messages);
+  const [assistantActions, setAssistantActions] = useState(() => conversationAssistantEnregistree().actions);
+  useEffect(() => {
+    ecrireStockage(CLE_CONVERSATION_ASSISTANT, assistantMessages.length || assistantActions.length
+      ? { messages: assistantMessages.slice(-80), actions: assistantActions, majLe: Date.now() }
+      : null);
+  }, [assistantMessages, assistantActions]);
   const [assistantTexteAEnvoyer, setAssistantTexteAEnvoyer] = useState(null);
 
   // Enregistre une action proposée par l'assistant, une fois validée par
@@ -2249,6 +2274,7 @@ function AppContenu() {
             texteAEnvoyer={assistantTexteAEnvoyer}
             onTexteEnvoye={() => setAssistantTexteAEnvoyer(null)}
             fournisseurs={fournisseurs}
+            prenom={String(settings?.technicien?.nom || "").trim().split(/\s+/)[0] || ""}
           />
         )}
 
@@ -3856,8 +3882,10 @@ function CarteDebrief() {
   );
 }
 
-function Assistant({ messages, setMessages, actions, setActions, onAppliquerAction, onMemoire, texteAEnvoyer, onTexteEnvoye, fournisseurs = [] }) {
-  const [saisie, setSaisie] = useState("");
+function Assistant({ messages, setMessages, actions, setActions, onAppliquerAction, onMemoire, texteAEnvoyer, onTexteEnvoye, fournisseurs = [], prenom = "" }) {
+  // Texte en cours de frappe : gardé aussi si l'application est fermée.
+  const [saisie, setSaisie] = useState(() => lireStockage(CLE_SAISIE_ASSISTANT, "") || "");
+  useEffect(() => { ecrireStockage(CLE_SAISIE_ASSISTANT, saisie ? saisie : null); }, [saisie]);
   // Zone de saisie : s'agrandit avec le texte (retour à la ligne visible).
   const saisieRef = useRef(null);
   useLayoutEffect(() => {
@@ -3962,7 +3990,7 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
   };
 
   const ajouterMessage = (role, content, extra = {}) => {
-    setMessages((liste) => [...liste, { id: "m" + Date.now() + Math.random().toString(16).slice(2, 6), role, content, ...extra }]);
+    setMessages((liste) => [...liste, { id: "m" + Date.now() + Math.random().toString(16).slice(2, 6), role, content, le: Date.now(), ...extra }]);
   };
 
   // Une action peut être immédiate (planning, devis) ou passer par le
@@ -4526,16 +4554,24 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
           <div className="assistant-fil">
             {messages.length === 0 && (
               <div className="card assistant-accueil">
+                <div className="assistant-bonjour-tete">
+                  <AvatarAssistant grand />
+                  <div>
+                    <h3 className="assistant-bonjour">{salutation()}{prenom ? " " + prenom : ""} !</h3>
+                    <div className="assistant-bonjour-sous">Qu'est-ce que je peux faire pour toi ?</div>
+                  </div>
+                </div>
                 <p>Je peux consulter ton planning, tes rappels, tes clients, tes rapports, tes devis et ta facturation, et ajouter des rappels, des interventions ou des devis à faire après ta validation.</p>
                 <div className="assistant-suggestions">
-                  {SUGGESTIONS_ASSISTANT.map((s) => (
-                    <button key={s} className="assistant-suggestion" onClick={() => envoyer(s)}>{s}</button>
+                  {SUGGESTIONS_ASSISTANT.map((s, i) => (
+                    <button key={s} className="assistant-suggestion" onClick={() => envoyer(s)}><Icon name={SUGGESTIONS_ICONES[i] || "assistant"} size={15} /> {s}</button>
                   ))}
                 </div>
               </div>
             )}
 
-            {messages.map((m) => (
+            {messages.map((m, i) => {
+              const bulle = (
               <div key={m.id} className={"assistant-bulle " + (m.role === "user" ? "bulle-moi" : "bulle-assistant") + (m.erreur ? " bulle-erreur" : "") + (m.auto ? " bulle-auto" : "")}>
                 {m.erreur && <span className="bulle-icone"><Icon name="alert" size={14} /></span>}<TexteBulle texte={m.content} />
                 {m.appel && (
@@ -4550,11 +4586,43 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
                   </button>
                 )}
               </div>
-            ))}
+              );
+              if (m.auto) return bulle;
+              // Avatar sur la dernière réponse d'une suite, heure sous chaque bulle.
+              const suivant = messages[i + 1];
+              const avatar = m.role === "assistant" && (!suivant || suivant.role !== "assistant" || suivant.auto);
+              return (
+                <div key={m.id} className={"assistant-ligne " + (m.role === "user" ? "ligne-moi" : "ligne-assistant")}>
+                  {m.role === "assistant" && (avatar ? <AvatarAssistant /> : <span className="assistant-avatar-vide" />)}
+                  <div className="assistant-ligne-corps">
+                    {bulle}
+                    {m.le && <span className="assistant-heure">{heureMessage(m.le)}</span>}
+                  </div>
+                </div>
+              );
+            })}
 
-            {chargement && <div className="assistant-bulle bulle-assistant assistant-attente"><span /><span /><span /></div>}
+            {!chargement && messages.length > 0 && messages[messages.length - 1].role === "user" && !messages[messages.length - 1].auto && (
+              <div className="assistant-reprise">
+                <span>Ta dernière demande est restée sans réponse (application fermée ou réseau coupé).</span>
+                <button className="btn-primary small" onClick={() => {
+                  const texte = messages[messages.length - 1].content;
+                  setMessages((ms) => ms.slice(0, -1));
+                  setTimeout(() => envoyerRef.current?.(texte), 0);
+                }}>Reprendre</button>
+              </div>
+            )}
+            {chargement && (
+              <div className="assistant-ligne ligne-assistant">
+                <AvatarAssistant />
+                <div className="assistant-ligne-corps">
+                  <div className="assistant-bulle bulle-assistant assistant-attente"><span /><span /><span /></div>
+                  <span className="assistant-heure">Je regarde ça…</span>
+                </div>
+              </div>
+            )}
             {carteActions}
-            <div ref={finRef} />
+            <div ref={finRef} className="assistant-fin" />
           </div>
 
           <div className="assistant-saisie">
@@ -5162,7 +5230,8 @@ function Fournisseurs({ fournisseurs, erreur, onSave, onDelete }) {
 /* ---------- OneDrive : rangement automatique des documents ----------
    Chaque rapport validé est converti en PDF dans l'application, puis envoyé
    par la fonction Supabase « onedrive-connexion » dans le dossier du client :
-   CLIENTS/<NOM Prénom>/RAPPORTS/<NOM JJ.MM.AA TYPE>.pdf. Les contrats ajoutés
+   CLIENTS/<NOM Prénom>/RAPPORTS/<NOM JJ.MM.AA TYPE>.pdf (pour un client pro, le
+   dossier porte le nom de la société : il est donné en premier). Les contrats ajoutés
    à une fiche client vont dans CLIENTS/<NOM Prénom>/CONTRAT/.
    N'importe quel appareil ouvert (téléphone ou ordinateur) s'en charge : un
    rapport fait hors connexion part dès que le réseau revient. */
@@ -5369,7 +5438,7 @@ function useRangementOneDrive({ reports, clients, settings, upsertReport, upsert
             ecrireStockage(CLE_PDF_EN_COURS, null);
           }
           const res = await appelerOneDrive("ranger", {
-            client: [r.client, fiche?.raisonSociale, fiche ? libelleClient(fiche) : ""].filter(Boolean),
+            client: [...new Set([fiche ? libelleClient(fiche) : "", r.client, fiche?.raisonSociale].filter(Boolean))],
             sous_dossier: "RAPPORTS",
             nom_fichier: `{NOM} ${datePourFichier(r.date)} ${TYPE_POUR_FICHIER[r.type] || "RAPPORT"}.pdf`,
             contenu,
@@ -5399,7 +5468,7 @@ function useRangementOneDrive({ reports, clients, settings, upsertReport, upsert
           const extension = (String(k.nom || "").match(/\.([a-z0-9]{2,5})$/i) || [, "pdf"])[1].toLowerCase();
           const rang = Number(k.rang) || 1;
           const res = await appelerOneDrive("ranger", {
-            client: [c.nom, c.raisonSociale, libelleClient(c)].filter(Boolean),
+            client: [...new Set([libelleClient(c), c.nom, c.raisonSociale].filter(Boolean))],
             sous_dossier: "CONTRAT",
             // Même nom que le contrat généré : « Contrat maintenance - AGULLO Maxime.pdf »,
             // puis « … (2).pdf » pour le deuxième contrat du client, etc.
@@ -14151,6 +14220,25 @@ textarea { resize: vertical; }
 .assistant-head-actions { display: flex; flex-wrap: wrap; align-items: center; }
 .assistant-head-actions .btn-ghost.small { margin-top: 0; }
 .assistant-fil { flex: 1; display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
+.assistant-bonjour-tete { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.assistant-bonjour { margin: 0; font-size: 19px; }
+.assistant-bonjour-sous { color: var(--encre-2); font-size: 14.5px; margin-top: 2px; }
+.assistant-avatar { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff;
+  background: linear-gradient(135deg, var(--acc-1, var(--bleu)), var(--acc-2, var(--bleu))); box-shadow: 0 2px 8px var(--acc-ombre, rgba(0, 0, 0, 0.25)); align-self: flex-end; }
+.assistant-avatar.avatar-grand { width: 48px; height: 48px; align-self: center; box-shadow: 0 0 0 5px var(--acc-doux, rgba(120, 170, 255, 0.12)), 0 4px 14px var(--acc-ombre, rgba(0, 0, 0, 0.3)); }
+.assistant-avatar-vide { flex: 0 0 30px; }
+.assistant-ligne { display: flex; gap: 8px; max-width: 88%; animation: assistantArrivee 0.25s ease-out; }
+.ligne-assistant { align-self: flex-start; }
+.ligne-moi { align-self: flex-end; }
+.assistant-ligne-corps { display: flex; flex-direction: column; min-width: 0; }
+.ligne-moi .assistant-ligne-corps { align-items: flex-end; }
+.assistant-ligne .assistant-bulle { max-width: 100%; align-self: auto; }
+.ligne-assistant .assistant-avatar { margin-bottom: 18px; }
+.assistant-heure { font-size: 11px; color: var(--encre-4, var(--encre-2)); margin: 3px 6px 0; }
+.assistant-suggestion { display: inline-flex; align-items: center; gap: 7px; }
+@keyframes assistantArrivee { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.assistant-reprise { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px dashed var(--trait); border-radius: 12px; font-size: 14px; color: var(--encre-2); }
+.assistant-reprise span { flex: 1; min-width: 180px; }
 .assistant-accueil p { margin: 0 0 14px; color: var(--encre-2); font-size: 14px; line-height: 1.5; }
 .assistant-suggestions { display: flex; flex-wrap: wrap; gap: 8px; }
 .assistant-suggestion { background: var(--acc-doux, var(--fond-doux)); color: var(--acc-texte, var(--encre)); border: 1px solid var(--acc-mi, var(--verre-bord)); border-radius: 18px; padding: 9px 15px; font-size: 14px; font-weight: 600; cursor: pointer; text-align: left; }
@@ -14798,9 +14886,12 @@ input, select, textarea { border-radius: 10px; }
    Une seule « pilule » : le texte, le micro et l'envoi dans le même cadre,
    posée sur un fondu (plus de bande sombre ni de trait). */
 .assistant-saisie {
-  background: linear-gradient(to bottom, transparent, var(--fond) 38%);
+  background: linear-gradient(to bottom, transparent, var(--fond) 14px);
   border-top: 0; padding: 18px 0 calc(12px + env(safe-area-inset-bottom));
 }
+/* Défilement jusqu'au dernier message : il s'arrête au-dessus de la zone de
+   saisie (qui reste collée en bas) au lieu de passer dessous. */
+.assistant-fin { scroll-margin-bottom: calc(150px + env(safe-area-inset-bottom)); }
 .assistant-saisie-ligne {
   align-items: flex-end; gap: 6px; padding: 5px 5px 5px 16px;
   border-radius: 28px; border: 1px solid var(--verre-bord, var(--trait));
