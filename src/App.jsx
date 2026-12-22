@@ -2275,6 +2275,7 @@ function AppContenu() {
             onTexteEnvoye={() => setAssistantTexteAEnvoyer(null)}
             fournisseurs={fournisseurs}
             prenom={String(settings?.technicien?.nom || "").trim().split(/\s+/)[0] || ""}
+            settings={settings}
           />
         )}
 
@@ -3882,7 +3883,8 @@ function CarteDebrief() {
   );
 }
 
-function Assistant({ messages, setMessages, actions, setActions, onAppliquerAction, onMemoire, texteAEnvoyer, onTexteEnvoye, fournisseurs = [], prenom = "" }) {
+function Assistant({ messages, setMessages, actions, setActions, onAppliquerAction, onMemoire, texteAEnvoyer, onTexteEnvoye, fournisseurs = [], prenom = "", settings = null }) {
+  const [aSigner, setASigner] = useState(null);
   // Texte en cours de frappe : gardé aussi si l'application est fermée.
   const [saisie, setSaisie] = useState(() => lireStockage(CLE_SAISIE_ASSISTANT, "") || "");
   useEffect(() => { ecrireStockage(CLE_SAISIE_ASSISTANT, saisie ? saisie : null); }, [saisie]);
@@ -4042,6 +4044,8 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
   const [progressionDetail, setProgressionDetail] = useState(null); // suppressions en cours : { faites, total, libelle }
 
   const validerAction = async (action) => {
+    // Document à signer : on ouvre la fenêtre de signature (rien n'est envoyé avant).
+    if (action.type === "signature_document") { setASigner(action); return; }
     setActionsEnCours(true);
     const ok = await executerAction(action);
     setActionsEnCours(false);
@@ -4070,7 +4074,8 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
   const validerTout = async ({ silencieux = false } = {}) => {
     // Filet de sécurité : jamais deux fois le même e-mail (même destinataire),
     // seul le plus récent part.
-    const aFaire = actions.filter((a, i) => !actions.slice(i + 1).some((b) => memeCreneau(a, b)));
+    const aFaire = actions.filter((a, i) => a.type !== "signature_document" && !actions.slice(i + 1).some((b) => memeCreneau(a, b)));
+    if (!aFaire.length) { const sig = actions.find((a) => a.type === "signature_document"); if (sig) setASigner(sig); return; }
     setActionsEnCours(true);
     let nb = 0;
     let deja = 0; // factures déjà présentes dans Pennylane
@@ -4087,7 +4092,8 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
     }
     setProgressionActions(null);
     setActionsEnCours(false);
-    setActions([]);
+    // Les documents à signer restent affichés : ils se valident dans leur fenêtre.
+    setActions((liste) => liste.filter((x) => x.type === "signature_document"));
     const avecEmail = aFaire.some((a) => a.type === "email");
     const texte = nb === 0
       ? "Je n'ai rien pu enregistrer."
@@ -4365,10 +4371,10 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
   const LIBELLES_ACTION = {
     email: "E-mail", planning: "Planning", planning_fait: "Intervention faite", devis_a_faire: "Devis à faire",
     devis_a_faire_maj: "Prix fournisseur", classer_pj: "Rangement OneDrive", regle: "Règle de classement",
-    dossier: "Dossier OneDrive", pennylane_fournisseur: "Pennylane", debrief_valider: "Débrief", suppression: "Suppression", suppression_onedrive: "Suppression OneDrive", suppression_email: "Suppression e-mails", habitude: "À retenir",
+    dossier: "Dossier OneDrive", signature_document: "Document à signer", pennylane_fournisseur: "Pennylane", debrief_valider: "Débrief", suppression: "Suppression", suppression_onedrive: "Suppression OneDrive", suppression_email: "Suppression e-mails", habitude: "À retenir",
     fluide: "Fluide frigorigène",
   };
-  const ICONES_ACTION = { habitude: "assistant", email: "mail", suppression: "trash", suppression_onedrive: "trash", suppression_email: "trash", planning: "calendar", planning_fait: "check", devis_a_faire: "quote", devis_a_faire_maj: "quote", classer_pj: "folder", dossier: "folder", pennylane_fournisseur: "invoice", fluide: "bouteille" };
+  const ICONES_ACTION = { signature_document: "edit", habitude: "assistant", email: "mail", suppression: "trash", suppression_onedrive: "trash", suppression_email: "trash", planning: "calendar", planning_fait: "check", devis_a_faire: "quote", devis_a_faire_maj: "quote", classer_pj: "folder", dossier: "folder", pennylane_fournisseur: "invoice", fluide: "bouteille" };
   const detailsEmail = (a) => {
     const it = a.item || {};
     const pj = [
@@ -4474,12 +4480,24 @@ function Assistant({ messages, setMessages, actions, setActions, onAppliquerActi
           <div className="assistant-action-boutons">
             <button className="btn-ghost small" onClick={() => annulerAction(a)} disabled={actionsEnCours}>Annuler</button>
             <button className={"btn-small " + (a.type === "suppression" ? "btn-supprime" : "btn-valide")} onClick={() => validerAction(a)} disabled={actionsEnCours || (a.type === "email" && a.item?.fournisseur && !ADRESSE_MAIL_VALIDE.test(String(a.item?.a || "").trim()))}>
-              <Icon name={a.type === "email" ? "send" : a.type === "suppression" ? "trash" : "check"} size={13} /> {a.type === "email" ? (actionsEnCours ? "Envoi…" : "Envoyer") : a.type === "suppression" ? "Supprimer" : "Valider"}
+              <Icon name={a.type === "email" ? "send" : a.type === "suppression" ? "trash" : a.type === "signature_document" ? "edit" : "check"} size={13} /> {a.type === "email" ? (actionsEnCours ? "Envoi…" : "Envoyer") : a.type === "suppression" ? "Supprimer" : a.type === "signature_document" ? "Ouvrir et signer" : "Valider"}
             </button>
           </div>
         </div>
         );
       })}
+      {aSigner && (
+        <SignerDocument
+          action={aSigner}
+          settings={settings}
+          onFermer={() => setASigner(null)}
+          onTermine={(texte) => {
+            setActions((liste) => liste.filter((x) => x.id !== aSigner.id));
+            setASigner(null);
+            ajouterMessage("assistant", texte, { pourAssistant: "(Signé et envoyé par l'utilisateur depuis la fenêtre de signature.)" });
+          }}
+        />
+      )}
       {!progressionActions && actions.length > 1 && (
         <button className="btn-primary assistant-tout-valider" onClick={validerTout} disabled={actionsEnCours}>Tout valider ({actions.length})</button>
       )}
@@ -5893,6 +5911,9 @@ function Parametres({ settings, setSettings, theme, setTheme, accent, setAccent,
 
           <div className="block mt">
             <SinglePhotoField label="Logo de l'entreprise" value={draft.entreprise.logo} onChange={(logo) => updateEntreprise({ logo })} />
+          </div>
+          <div className="block mt">
+            <TamponField value={draft.entreprise.tampon || ""} onChange={(tampon) => updateEntreprise({ tampon })} />
           </div>
 
           <label className="block mt">Clause de pied de page
@@ -9735,6 +9756,284 @@ function ClientHistory({ client, fichesDaikin, settings, reports, devisAFaire, d
         </>
       )}
     </section>
+  );
+}
+
+
+/* ---------- Signature d'un PDF reçu par e-mail ----------
+   L'assistant propose de signer un document joint à un mail (CERFA…) : on
+   affiche toutes les pages, le tampon + la signature (Paramètres) est posé à
+   l'emplacement prévu (case installateur du CERFA 15498) ou en bas à droite,
+   l'utilisateur peut le déplacer, puis le document COMPLET signé part en
+   réponse au mail. Une copie est rangée dans le dossier OneDrive du client. */
+const GABARITS_SIGNATURE = {
+  // Points PDF, origine en haut à gauche (A4 : 595 × 842).
+  cerfa_15498: { tampon: { x: 250, y: 752, largeur: 130 }, nom: { x: 302, y: 741, taille: 9 } },
+};
+const base64VersOctets = (b64) => { const bin = atob(String(b64 || "").replace(/^data:[^,]*,/, "")); const o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
+const octetsVersBase64 = (o) => { let bin = ""; for (let i = 0; i < o.length; i += 0x8000) bin += String.fromCharCode.apply(null, o.subarray(i, i + 0x8000)); return btoa(bin); };
+
+async function chargerPdfJs() {
+  const pdfjs = await import("pdfjs-dist/build/pdf");
+  const worker = (await import("pdfjs-dist/build/pdf.worker.min.js?url")).default;
+  pdfjs.GlobalWorkerOptions.workerSrc = worker;
+  return pdfjs;
+}
+
+/* Tampon + signature : photo prise sur papier blanc, le fond devient
+   transparent (correction de l'éclairage inégal), cadré au plus juste. Une
+   image déjà transparente (PNG détouré) est gardée telle quelle. */
+async function detourerTampon(fichier) {
+  const url = URL.createObjectURL(fichier);
+  try {
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+    const echelle = Math.min(1, 900 / Math.max(img.naturalWidth, img.naturalHeight));
+    const L = Math.round(img.naturalWidth * echelle), H = Math.round(img.naturalHeight * echelle);
+    const c = document.createElement("canvas"); c.width = L; c.height = H;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, L, H);
+    const donnees = ctx.getImageData(0, 0, L, H); const px = donnees.data;
+    let dejaTransparent = false;
+    for (let i = 3; i < px.length; i += 4 * 97) if (px[i] < 250) { dejaTransparent = true; break; }
+    if (!dejaTransparent) {
+      // Fond estimé : image réduite puis agrandie (flou large).
+      const f = document.createElement("canvas"); const fl = Math.max(8, Math.round(L / 24)), fh = Math.max(8, Math.round(H / 24));
+      f.width = fl; f.height = fh; const fctx = f.getContext("2d"); fctx.imageSmoothingQuality = "high"; fctx.drawImage(c, 0, 0, fl, fh);
+      const g = document.createElement("canvas"); g.width = L; g.height = H; const gctx = g.getContext("2d"); gctx.imageSmoothingQuality = "high"; gctx.drawImage(f, 0, 0, L, H);
+      const fond = gctx.getImageData(0, 0, L, H).data;
+      for (let i = 0; i < px.length; i += 4) {
+        const lum = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
+        const lf = Math.max(1, 0.3 * fond[i] + 0.59 * fond[i + 1] + 0.11 * fond[i + 2]);
+        const r = Math.min(1, lum / lf);
+        let a = Math.max(0, Math.min(1, (0.82 - r) / 0.45)); if (a < 0.08) a = 0;
+        px[i] = 20; px[i + 1] = 22; px[i + 2] = 30; px[i + 3] = Math.round(a * 255);
+      }
+      ctx.putImageData(donnees, 0, 0);
+    }
+    // Cadrage sur l'encre.
+    const d2 = ctx.getImageData(0, 0, L, H).data; let x0 = L, y0 = H, x1 = 0, y1 = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < L; x++) if (d2[(y * L + x) * 4 + 3] > 40) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 <= x0 || y1 <= y0) throw new Error("Aucune signature trouvée sur la photo.");
+    const m = 6; const out = document.createElement("canvas");
+    out.width = Math.min(L, x1 - x0 + 2 * m); out.height = Math.min(H, y1 - y0 + 2 * m);
+    out.getContext("2d").drawImage(c, Math.max(0, x0 - m), Math.max(0, y0 - m), out.width, out.height, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function TamponField({ value, onChange }) {
+  const ref = useRef(null);
+  const [erreur, setErreur] = useState("");
+  const [enCours, setEnCours] = useState(false);
+  const choisir = async (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    setErreur(""); setEnCours(true);
+    try { onChange(await detourerTampon(f)); } catch (err) { setErreur(String(err?.message || err)); } finally { setEnCours(false); }
+  };
+  return (
+    <div className="single-photo-field">
+      <div className="signature-label">Tampon et signature (pour signer les documents)</div>
+      {value ? (
+        <div className="tampon-apercu">
+          <img src={value} alt="Tampon et signature" />
+          <div className="tampon-boutons">
+            <button type="button" className="btn-ghost small" onClick={() => ref.current?.click()}>Changer</button>
+            <button type="button" className="icon-btn" title="Retirer" onClick={() => onChange("")}><Icon name="trash" size={14} /></button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="photo-upload" onClick={() => ref.current?.click()} disabled={enCours}>
+          <Icon name="photo" size={16} /> {enCours ? "Détourage…" : "Photo du tampon et de la signature"}
+        </button>
+      )}
+      <input ref={ref} type="file" accept="image/*" hidden onChange={choisir} />
+      <span className="hint">Tamponne et signe une feuille blanche, puis prends-la en photo bien à plat : le fond blanc est retiré tout seul.</span>
+      {erreur && <div className="error">{erreur}</div>}
+    </div>
+  );
+}
+
+function SignerDocument({ action, settings, onFermer, onTermine }) {
+  const item = action.item || {};
+  const tampon = settings?.entreprise?.tampon || "";
+  const gabarit = GABARITS_SIGNATURE[item.modele] || null;
+  const [etat, setEtat] = useState({ chargement: true, erreur: "" });
+  const [pages, setPages] = useState([]); // { largeur, hauteur, image }
+  const [poses, setPoses] = useState([]); // par page : { actif, x, y }
+  const [largeurTampon, setLargeurTampon] = useState(gabarit ? gabarit.tampon.largeur : 150);
+  const [ratio, setRatio] = useState(0.5);
+  const [nom, setNom] = useState(settings?.technicien?.nom || "");
+  const [mail, setMail] = useState({ a: item.a || "", objet: item.objet || "", corps: item.corps || "" });
+  const [envoi, setEnvoi] = useState(null); // null | "signature" | "envoi" | "rangement" | "fini"
+  const [erreurEnvoi, setErreurEnvoi] = useState("");
+  const [pdfSigne, setPdfSigne] = useState(null);
+  const octets = useRef(null);
+  const glisse = useRef(null);
+
+  useEffect(() => {
+    if (!tampon) return;
+    const i = new Image(); i.onload = () => setRatio(i.naturalHeight / i.naturalWidth); i.src = tampon;
+  }, [tampon]);
+
+  useEffect(() => {
+    let annule = false;
+    (async () => {
+      try {
+        const r = await appelerAssistantCorps({ piece_jointe: { email_id: item.email_id, piece_jointe_id: item.piece_jointe_id } });
+        octets.current = base64VersOctets(r.contenu);
+        const pdfjs = await chargerPdfJs();
+        const doc = await pdfjs.getDocument({ data: octets.current.slice() }).promise;
+        const liste = [];
+        for (let n = 1; n <= doc.numPages; n++) {
+          const page = await doc.getPage(n);
+          const vue1 = page.getViewport({ scale: 1 });
+          const vue = page.getViewport({ scale: Math.min(2, 1100 / vue1.width) });
+          const c = document.createElement("canvas"); c.width = Math.round(vue.width); c.height = Math.round(vue.height);
+          await page.render({ canvasContext: c.getContext("2d"), viewport: vue }).promise;
+          liste.push({ largeur: vue1.width, hauteur: vue1.height, image: c.toDataURL("image/jpeg", 0.82) });
+        }
+        if (annule) return;
+        setPages(liste);
+        setPoses(liste.map((pg) => gabarit
+          ? { actif: true, x: gabarit.tampon.x, y: gabarit.tampon.y }
+          : { actif: true, x: pg.largeur - 190, y: pg.hauteur - 150 }));
+        setEtat({ chargement: false, erreur: "" });
+      } catch (e) {
+        if (!annule) setEtat({ chargement: false, erreur: String(e?.message || e) });
+      }
+    })();
+    return () => { annule = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Déplacement du tampon au doigt ou à la souris (coordonnées en points PDF).
+  const debutGlisse = (e, n) => {
+    e.preventDefault();
+    const boite = e.currentTarget.parentElement.getBoundingClientRect();
+    glisse.current = { n, boite, dx: e.clientX, dy: e.clientY, x0: poses[n].x, y0: poses[n].y };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const bouge = (e) => {
+    const g = glisse.current; if (!g) return;
+    const k = pages[g.n].largeur / g.boite.width;
+    const x = g.x0 + (e.clientX - g.dx) * k, y = g.y0 + (e.clientY - g.dy) * k;
+    setPoses((ps) => ps.map((p, i) => (i === g.n ? { ...p, x, y } : p)));
+  };
+  const finGlisse = () => { glisse.current = null; };
+
+  const fabriquerPdf = async () => {
+    const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
+    const pdf = await PDFDocument.load(octets.current, { ignoreEncryption: true });
+    const png = await pdf.embedPng(base64VersOctets(tampon));
+    const police = await pdf.embedFont(StandardFonts.Helvetica);
+    pdf.getPages().forEach((page, n) => {
+      const pose = poses[n]; if (!pose?.actif) return;
+      const H = page.getHeight();
+      const l = largeurTampon, h = l * png.height / png.width;
+      page.drawImage(png, { x: pose.x, y: H - pose.y - h, width: l, height: h });
+      if (gabarit?.nom && nom.trim()) page.drawText(nom.trim(), { x: gabarit.nom.x, y: H - gabarit.nom.y, size: gabarit.nom.taille, font: police, color: rgb(0.08, 0.1, 0.25) });
+    });
+    return pdf.save();
+  };
+
+  const apercuPdf = async () => {
+    setErreurEnvoi("");
+    try {
+      const o = await fabriquerPdf();
+      const url = URL.createObjectURL(new Blob([o], { type: "application/pdf" }));
+      setPdfSigne(url);
+      window.open(url, "_blank");
+    } catch (e) { setErreurEnvoi(String(e?.message || e)); }
+  };
+
+  const signerEtEnvoyer = async () => {
+    setErreurEnvoi("");
+    try {
+      setEnvoi("signature");
+      const contenu = octetsVersBase64(await fabriquerPdf());
+      setEnvoi("envoi");
+      await appelerAssistantExecution({
+        type: "email",
+        item: { a: mail.a.trim(), objet: mail.objet, corps: mail.corps, repondre_a_id: item.repondre_a_id || item.email_id, pieces_jointes: [], pieces_jointes_contenu: [{ nom: item.nom_fichier || "Document signé.pdf", contenu }] },
+      });
+      let rangement = "";
+      if (Array.isArray(item.client) && item.client.length) {
+        setEnvoi("rangement");
+        try {
+          const res = await appelerOneDrive("ranger", { client: item.client, sous_dossier: item.modele === "cerfa_15498" ? "CERFA" : "DOCUMENTS", nom_fichier: item.nom_fichier || "Document signé.pdf", contenu });
+          rangement = res?.chemin ? ` Copie rangée dans ${res.chemin}.` : " Copie rangée dans OneDrive.";
+        } catch (e) { rangement = ` (La copie OneDrive n'a pas pu être rangée : ${String(e?.message || e)})`; }
+      }
+      setEnvoi("fini");
+      onTermine(`Document signé (${pages.length} page${pages.length > 1 ? "s" : ""}) envoyé à ${mail.a.trim()}.${rangement}`);
+    } catch (e) {
+      setEnvoi(null);
+      setErreurEnvoi(String(e?.message || e));
+    }
+  };
+
+  const nbSignees = poses.filter((p) => p.actif).length;
+  const occupe = !!envoi && envoi !== "fini";
+  return (
+    <Fenetre titre="Signer et renvoyer" sousTitre={item.nom_origine} icone="edit" onClose={occupe ? () => {} : onFermer}>
+      {!tampon && (
+        <div className="error">Ajoute d'abord la photo de ton tampon et de ta signature dans Paramètres → Entreprise.</div>
+      )}
+      {etat.chargement && <p className="hint">Chargement du document…</p>}
+      {etat.erreur && <div className="error">Document illisible : {etat.erreur}</div>}
+      {!etat.chargement && !etat.erreur && tampon && (
+        <div className="signer-doc">
+          <p className="hint">
+            {pages.length} page{pages.length > 1 ? "s" : ""} : le document complet sera renvoyé.{" "}
+            {gabarit ? "La signature est posée dans la case de l'installateur." : "Fais glisser la signature à sa place sur chaque page."}
+          </p>
+          <div className="signer-reglages">
+            <label>Taille de la signature
+              <input type="range" min="70" max="260" value={largeurTampon} onChange={(e) => setLargeurTampon(Number(e.target.value))} />
+            </label>
+            {gabarit?.nom && (
+              <label>Nom du signataire<input value={nom} onChange={(e) => setNom(e.target.value)} /></label>
+            )}
+          </div>
+          {pages.map((pg, n) => (
+            <div key={n} className="signer-page-bloc">
+              <label className="signer-page-tete">
+                <input type="checkbox" checked={!!poses[n]?.actif} onChange={(e) => setPoses((ps) => ps.map((p, i) => (i === n ? { ...p, actif: e.target.checked } : p)))} />
+                Signer la page {n + 1}
+              </label>
+              <div className="signer-page" onPointerMove={bouge} onPointerUp={finGlisse} onPointerCancel={finGlisse}>
+                <img src={pg.image} alt={`Page ${n + 1}`} draggable={false} />
+                {gabarit?.nom && poses[n]?.actif && nom.trim() && (
+                  <span className="signer-nom" style={{ left: `${(gabarit.nom.x / pg.largeur) * 100}%`, top: `${((gabarit.nom.y - gabarit.nom.taille) / pg.hauteur) * 100}%`, fontSize: `${(gabarit.nom.taille / pg.largeur) * 100}cqw` }}>{nom.trim()}</span>
+                )}
+                {poses[n]?.actif && (
+                  <img
+                    src={tampon} alt="Signature" className="signer-tampon" draggable={false}
+                    style={{ left: `${(poses[n].x / pg.largeur) * 100}%`, top: `${(poses[n].y / pg.hauteur) * 100}%`, width: `${(largeurTampon / pg.largeur) * 100}%` }}
+                    onPointerDown={(e) => debutGlisse(e, n)}
+                  />
+                )}
+              </div>
+            </div>
+          ))}
+          <div className="signer-mail">
+            <h4>Réponse</h4>
+            <label>À<input type="email" value={mail.a} onChange={(e) => setMail({ ...mail, a: e.target.value })} /></label>
+            <label>Objet<input value={mail.objet} onChange={(e) => setMail({ ...mail, objet: e.target.value })} /></label>
+            <label>Message<textarea rows={6} value={mail.corps} onChange={(e) => setMail({ ...mail, corps: e.target.value })} /></label>
+            <div className="assistant-action-pj"><span className="assistant-pj"><Icon name="report" size={12} /> {item.nom_fichier} — {pages.length} page{pages.length > 1 ? "s" : ""}, {nbSignees} signée{nbSignees > 1 ? "s" : ""}</span></div>
+          </div>
+          {erreurEnvoi && <div className="error">{erreurEnvoi}</div>}
+          <div className="signer-boutons">
+            <button type="button" className="btn-ghost" onClick={apercuPdf} disabled={occupe}>Voir le PDF signé</button>
+            <button type="button" className="btn-primary" onClick={signerEtEnvoyer} disabled={occupe || !nbSignees || !ADRESSE_MAIL_VALIDE.test(mail.a.trim())}>
+              <Icon name="send" size={15} /> {envoi === "signature" ? "Signature…" : envoi === "envoi" ? "Envoi…" : envoi === "rangement" ? "Rangement OneDrive…" : "Signer et envoyer"}
+            </button>
+          </div>
+          {pdfSigne && <p className="hint">Si le PDF ne s'est pas ouvert : <a href={pdfSigne} target="_blank" rel="noreferrer" download={item.nom_fichier}>ouvrir le PDF signé</a>.</p>}
+        </div>
+      )}
+    </Fenetre>
   );
 }
 
@@ -14220,6 +14519,22 @@ textarea { resize: vertical; }
 .assistant-head-actions { display: flex; flex-wrap: wrap; align-items: center; }
 .assistant-head-actions .btn-ghost.small { margin-top: 0; }
 .assistant-fil { flex: 1; display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
+.tampon-apercu { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tampon-apercu img { max-width: 260px; max-height: 140px; background: #fff; border-radius: 8px; padding: 6px; border: 1px solid var(--trait); }
+.tampon-boutons { display: flex; gap: 6px; align-items: center; }
+.signer-doc { display: flex; flex-direction: column; gap: 12px; }
+.signer-reglages { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; }
+.signer-reglages label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 200px; }
+.signer-page-tete { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.signer-page { position: relative; container-type: inline-size; border: 1px solid var(--trait); border-radius: 6px; overflow: hidden; background: #fff; touch-action: pan-y; }
+.signer-page > img:first-child { display: block; width: 100%; height: auto; user-select: none; }
+.signer-tampon { position: absolute; cursor: grab; touch-action: none; user-select: none; outline: 2px dashed rgba(60, 110, 220, 0.7); outline-offset: 2px; }
+.signer-tampon:active { cursor: grabbing; }
+.signer-nom { position: absolute; color: #14193f; font-family: Helvetica, Arial, sans-serif; white-space: nowrap; line-height: 1; }
+.signer-mail { display: flex; flex-direction: column; gap: 8px; }
+.signer-mail h4 { margin: 4px 0 0; }
+.signer-mail label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.signer-boutons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; position: sticky; bottom: 0; padding: 8px 0; background: var(--carte, var(--fond)); }
 .assistant-bonjour-tete { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .assistant-bonjour { margin: 0; font-size: 19px; }
 .assistant-bonjour-sous { color: var(--encre-2); font-size: 14.5px; margin-top: 2px; }
