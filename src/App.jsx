@@ -2421,6 +2421,12 @@ function AppContenu() {
             onDeleteFacturation={handleDeleteFacturation}
             onImpayer={handleImpayer}
             onOpenClient={goToClient}
+            reports={reports}
+            settings={settings}
+            onPayeCB={(id, paiementCB) => {
+              const item = facturation.find((f) => f.id === id);
+              if (item) upsertFacturation({ ...item, payee: true, paiementCB });
+            }}
           />
         )}
 
@@ -5987,6 +5993,8 @@ function Parametres({ settings, setSettings, theme, setTheme, accent, setAccent,
         oneDriveConnecte={!!oneDrive?.etat?.connecte}
         />
       </Rubrique>
+
+      <ReglagesSumup />
 
       <section className="card">
         <h3>Facturation Pennylane</h3>
@@ -11689,7 +11697,235 @@ function PastillePayee({ onImpayer, avecIcone = false }) {
   );
 }
 
-function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onSyncPennylane, onRetryPennylane, onDeleteFacturation, onOpenClient }) {
+
+/* ---------- SumUp (terminal Solo) ----------
+   « Encaisser par CB » envoie le montant TTC d'une facture au Solo (fonction
+   Supabase « sumup ») ; l'application suit le paiement et passe la facture en
+   « payée » dès qu'il est accepté. Le rapprochement compare les paiements
+   SumUp aux factures pour repérer ceux qui ne correspondent à aucune. */
+async function appelerSumup(action, extra = {}) {
+  const { data, error } = await invoquerFonction("sumup", { action, ...extra });
+  if (error) {
+    let detail = error.message;
+    try {
+      if (error.context && typeof error.context.json === "function") {
+        if (error.context.status === 404) detail = "La fonction « sumup » n'est pas encore déployée dans Supabase.";
+        else { const b = await error.context.json(); if (b?.error) detail = b.error; }
+      }
+    } catch (_e) { /* corps illisible */ }
+    throw new Error(detail);
+  }
+  if (!data?.ok) throw new Error(data?.error || "Réponse SumUp invalide.");
+  return data;
+}
+
+// Montant TTC d'une ligne de facturation (montant HT + TVA du rapport).
+function ttcFacturation(f, reports, settings) {
+  const ht = montantEnNombre(f?.montant);
+  if (ht === null) return null;
+  const r = (reports || []).find((x) => x.id === f.reportId);
+  const code = codeTvaPennylane(r?.tva || settings?.pennylane?.tvaParDefaut) || "FR_200";
+  const taux = TAUX_TVA_CODE[code] ?? 20;
+  return Math.round(ht * (1 + taux / 100) * 100) / 100;
+}
+const eurosFr = (n) => (Number(n) || 0).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+
+function EncaisserCB({ item, ttc, client, onFermer, onPaye }) {
+  const [montant, setMontant] = useState(ttc != null ? String(ttc.toFixed(2)).replace(".", ",") : "");
+  const [etat, setEtat] = useState("saisie"); // saisie | envoi | attente | accepte | refuse | erreur
+  const [message, setMessage] = useState("");
+  const suivi = useRef({ id: null, lecteur: null, actif: false });
+  useEffect(() => () => { suivi.current.actif = false; }, []);
+
+  const suivre = async (debut) => {
+    if (!suivi.current.actif) return;
+    try {
+      const r = await appelerSumup("statut", { client_transaction_id: suivi.current.id });
+      if (!suivi.current.actif) return;
+      if (r.etat === "accepte") {
+        suivi.current.actif = false;
+        setEtat("accepte");
+        onPaye({
+          clientTransactionId: suivi.current.id, code: r.transaction?.code || "",
+          montant: r.transaction?.montant || Number(String(montant).replace(",", ".")), date: r.transaction?.date || new Date().toISOString(),
+          carte: r.transaction?.carte || "",
+        });
+        return;
+      }
+      if (r.etat === "refuse") { suivi.current.actif = false; setEtat("refuse"); setMessage("Paiement refusé ou annulé sur le terminal."); return; }
+    } catch (_e) { /* réseau : on réessaie */ }
+    if (Date.now() - debut > 4 * 60 * 1000) { suivi.current.actif = false; setEtat("erreur"); setMessage("Pas de réponse du terminal depuis 4 minutes. Vérifie sur le Solo si le paiement est passé, puis utilise « Rapprocher » dans la Facturation."); return; }
+    setTimeout(() => suivre(debut), 2500);
+  };
+
+  const envoyer = async () => {
+    const valeur = Number(String(montant).replace(/\s/g, "").replace(",", "."));
+    if (!Number.isFinite(valeur) || valeur <= 0) { setMessage("Montant invalide."); return; }
+    setEtat("envoi"); setMessage("");
+    try {
+      const nom = String(client || "").slice(0, 60);
+      const r = await appelerSumup("encaisser", { montant: valeur, description: `${nom} — ${item.intervention || "Intervention"}`.slice(0, 120) });
+      suivi.current = { id: r.client_transaction_id, lecteur: r.lecteur_id, actif: true };
+      setEtat("attente");
+      setTimeout(() => suivre(Date.now()), 3000);
+    } catch (e) { setEtat("erreur"); setMessage(String(e?.message || e)); }
+  };
+
+  const annuler = async () => {
+    suivi.current.actif = false;
+    try { await appelerSumup("annuler", { lecteur_id: suivi.current.lecteur }); } catch (_e) { /* ignoré */ }
+    setEtat("saisie"); setMessage("Encaissement annulé.");
+  };
+
+  return (
+    <Fenetre titre="Encaisser par CB" sousTitre={`${client} · ${item.intervention || ""}`} icone="invoice" onClose={etat === "attente" || etat === "envoi" ? () => {} : onFermer}>
+      <div className="encaisser-cb">
+        {(etat === "saisie" || etat === "erreur" || etat === "refuse") && (
+          <>
+            <label className="encaisser-montant">Montant TTC à encaisser
+              <input inputMode="decimal" value={montant} onChange={(e) => setMontant(e.target.value)} />
+            </label>
+            <p className="hint">Montant de la facture : {item.montant} HT{ttc != null ? ` — ${eurosFr(ttc)} TTC` : ""}. Tu peux le modifier (acompte, paiement partiel).</p>
+            {message && <div className={etat === "saisie" ? "hint" : "error"}>{message}</div>}
+            <button type="button" className="btn-primary encaisser-bouton" onClick={envoyer}><Icon name="send" size={16} /> {etat === "saisie" ? "Envoyer au terminal" : "Réessayer"}</button>
+          </>
+        )}
+        {etat === "envoi" && <p className="encaisser-etat">Envoi au terminal…</p>}
+        {etat === "attente" && (
+          <>
+            <div className="encaisser-etat encaisser-attente">
+              <span className="encaisser-montant-grand">{eurosFr(Number(String(montant).replace(",", ".")))}</span>
+              Le montant est sur le Solo : fais présenter la carte au client.
+            </div>
+            <div className="assistant-attente-points"><span /><span /><span /></div>
+            <button type="button" className="btn-ghost" onClick={annuler}>Annuler l'encaissement</button>
+          </>
+        )}
+        {etat === "accepte" && (
+          <>
+            <div className="encaisser-etat encaisser-ok"><Icon name="check" size={28} /> Paiement accepté — {eurosFr(Number(String(montant).replace(",", ".")))}</div>
+            <p className="hint">La facture est passée en « payée ».</p>
+            <button type="button" className="btn-primary" onClick={onFermer}>Fermer</button>
+          </>
+        )}
+      </div>
+    </Fenetre>
+  );
+}
+
+/* Rapprochement : paiements SumUp des 30 derniers jours face aux factures.
+   - déjà reliés à une facture (encaissés depuis l'application) ;
+   - même montant TTC qu'une facture non payée → proposition d'association ;
+   - les autres « ne correspondent à aucune facture ». */
+function RapprochementSumup({ facturation, reports, settings, clients, onAssocier }) {
+  const [etat, setEtat] = useState({ chargement: false, erreur: "", liste: null });
+  const charger = async () => {
+    setEtat({ chargement: true, erreur: "", liste: null });
+    try { const r = await appelerSumup("transactions", { jours: 30 }); setEtat({ chargement: false, erreur: "", liste: r.transactions || [] }); }
+    catch (e) { setEtat({ chargement: false, erreur: String(e?.message || e), liste: null }); }
+  };
+  const paiements = (etat.liste || []).filter((t) => /SUCCESSFUL|PAID_OUT/i.test(t.statut) && (t.type || "PAYMENT") === "PAYMENT");
+  const relie = (t) => facturation.find((f) => f.paiementCB && ((t.client_transaction_id && f.paiementCB.clientTransactionId === t.client_transaction_id) || (t.code && f.paiementCB.code === t.code)));
+  const nonPayees = facturation.filter((f) => !f.payee);
+  const candidates = (t) => nonPayees.filter((f) => { const ttc = ttcFacturation(f, reports, settings); return ttc != null && Math.abs(ttc - t.montant) < 0.01; });
+  const orphelins = paiements.filter((t) => !relie(t));
+  const sansFacture = orphelins.filter((t) => !candidates(t).length);
+  const dateFr = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleDateString("fr-FR") + " " + x.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }); };
+  return (
+    <section className="card">
+      <h3>Paiements CB SumUp</h3>
+      <p className="hint">Compare les paiements encaissés sur le terminal ces 30 derniers jours avec tes factures.</p>
+      <button type="button" className="btn-ghost small" onClick={charger} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Vérification…" : etat.liste ? "Actualiser" : "Rapprocher les paiements"}</button>
+      {etat.erreur && <div className="error mt">{etat.erreur}</div>}
+      {etat.liste && (
+        <div className="sumup-rappro">
+          <p className="sumup-bilan">
+            {paiements.length} paiement{paiements.length > 1 ? "s" : ""} CB · {paiements.length - orphelins.length} relié{paiements.length - orphelins.length > 1 ? "s" : ""} à une facture
+            {" · "}<strong className={sansFacture.length ? "texte-alerte" : ""}>{sansFacture.length} sans facture</strong>
+          </p>
+          {orphelins.length === 0 && <p className="hint">Tous les paiements correspondent à une facture.</p>}
+          <ul className="list">
+            {orphelins.map((t) => {
+              const cands = candidates(t);
+              return (
+                <li key={t.id || t.code} className="row">
+                  <div>
+                    <div className="row-title">{eurosFr(t.montant)} · {dateFr(t.date)}</div>
+                    <div className="row-sub">
+                      {t.code ? `Transaction ${t.code}` : "Paiement CB"}{t.carte ? ` · ${t.carte}` : ""}
+                      {!cands.length && <span className="pill pill-alert">Aucune facture correspondante</span>}
+                    </div>
+                  </div>
+                  <div className="row-actions sumup-cands">
+                    {cands.slice(0, 3).map((f) => (
+                      <button key={f.id} className="btn-ghost small" onClick={() => onAssocier(f.id, { clientTransactionId: t.client_transaction_id, code: t.code, montant: t.montant, date: t.date, carte: t.carte })}>
+                        Associer à {nomAffiche(f.client, clients)} ({f.date})
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReglagesSumup() {
+  const [etat, setEtat] = useState({ chargement: false, erreur: "", infos: null });
+  const [code, setCode] = useState("");
+  const [appairage, setAppairage] = useState("");
+  const verifier = async () => {
+    setEtat({ chargement: true, erreur: "", infos: null });
+    try { setEtat({ chargement: false, erreur: "", infos: await appelerSumup("etat") }); }
+    catch (e) { setEtat({ chargement: false, erreur: String(e?.message || e), infos: null }); }
+  };
+  const appairer = async () => {
+    setAppairage("envoi");
+    try { await appelerSumup("appairer", { code, nom: "Solo RCLIM" }); setCode(""); setAppairage("ok"); verifier(); }
+    catch (e) { setAppairage(String(e?.message || e)); }
+  };
+  const infos = etat.infos;
+  return (
+    <section className="card">
+      <h3>Terminal SumUp Solo</h3>
+      <p className="hint">Pour envoyer le montant d'une facture sur le terminal (« Encaisser par CB » dans la Facturation).</p>
+      <button type="button" className="btn-ghost small" onClick={verifier} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Vérification…" : "Vérifier la connexion"}</button>
+      {etat.erreur && <div className="error mt">{etat.erreur}</div>}
+      {infos && !infos.configure && <p className="hint mt">SumUp n'est pas encore relié : ajoute les secrets SUMUP_API_KEY et SUMUP_MERCHANT_CODE dans Supabase (Edge Functions → Secrets).</p>}
+      {infos?.configure && (
+        <div className="mt">
+          {infos.lecteurs.length ? (
+            <ul className="list">
+              {infos.lecteurs.map((l) => (
+                <li key={l.id} className="row"><div><div className="row-title">{l.nom}</div><div className="row-sub">{[l.modele, l.etat || l.statut, l.batterie != null ? `batterie ${l.batterie} %` : "", l.connexion].filter(Boolean).join(" · ")}</div></div></li>
+              ))}
+            </ul>
+          ) : <p className="hint">Clé SumUp reconnue, mais aucun terminal appairé.</p>}
+          <div className="sumup-appairage">
+            <label>Code d'appairage du Solo
+              <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ex : 4F7K2Q9P" maxLength={9} />
+            </label>
+            <button type="button" className="btn-small" onClick={appairer} disabled={code.trim().length < 8 || appairage === "envoi"}>{appairage === "envoi" ? "Appairage…" : "Appairer"}</button>
+          </div>
+          <p className="hint">Sur le Solo : déconnecte-toi (menu → Paramètres → À propos → Déconnexion), puis menu → Connexions → API → Connecter. Le code s'affiche 5 minutes.</p>
+          {appairage === "ok" && <p className="hint">Terminal appairé.</p>}
+          {appairage && appairage !== "ok" && appairage !== "envoi" && <div className="error">{appairage}</div>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onSyncPennylane, onRetryPennylane, onDeleteFacturation, onOpenClient, reports = [], settings = null, onPayeCB }) {
+  const [aEncaisser, setAEncaisser] = useState(null);
+  const boutonCB = (f) => (!f.payee && montantEnNombre(f.montant) !== null && onPayeCB ? (
+    <button className="btn-small btn-cb" onClick={(e) => { e.stopPropagation(); setAEncaisser(f); }} title="Envoyer le montant TTC sur le terminal SumUp">
+      <Icon name="invoice" size={13} /> Encaisser par CB
+    </button>
+  ) : null);
   const aFacturer = trierParDate(facturation.filter((f) => !f.facture));
   const impayees = trierParDate(facturation.filter((f) => f.facture && !f.payee));
   const payees = trierParDate(facturation.filter((f) => f.facture && f.payee));
@@ -11747,6 +11983,8 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
                     <Icon name="sync" size={13} /> {f.pennylaneStatus === "envoi" ? "Envoi…" : "Renvoyer vers Pennylane"}
                   </button>
                 )}
+                {boutonCB(f)}
+                {f.payee && <span className="pill pill-ok" title={f.paiementCB ? `Payé par CB${f.paiementCB.code ? " — " + f.paiementCB.code : ""}` : "Payée"}>Payée{f.paiementCB ? " CB" : ""}</span>}
                 <button className="btn-small" onClick={(e) => { e.stopPropagation(); onFacturer(f.id); }}>Marquer facturé</button>
                 <span className="row-delete-hover" onClick={(e) => e.stopPropagation()}><DeleteButton onConfirm={() => onDeleteFacturation(f.id)} label="" /></span>
               </div>
@@ -11789,6 +12027,7 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
                     <Icon name="sync" size={13} /> Réessayer Pennylane
                   </button>
                 )}
+                {boutonCB(f)}
                 <button className="pill pill-clickable pill-alert" onClick={(e) => { e.stopPropagation(); onPayer(f.id); }}>Marquer payée</button>
                 <span className="row-delete-hover" onClick={(e) => e.stopPropagation()}><DeleteButton onConfirm={() => onDeleteFacturation(f.id)} label="" /></span>
               </div>
@@ -11822,6 +12061,7 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
                   <div className="row-sub">
                     {f.intervention}
                     {f.pennylaneInvoiceId && <span className="pill pill-pennylane">Pennylane</span>}
+                    {f.paiementCB && <span className="pill pill-muted" title={f.paiementCB.code ? "Transaction " + f.paiementCB.code : ""}>CB SumUp</span>}
                   </div>
                 </div>
                 <div className="row-actions">
@@ -11841,6 +12081,16 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
             )}
           </div>
         </section>
+      )}
+      {onPayeCB && <RapprochementSumup facturation={facturation} reports={reports} settings={settings} clients={clients} onAssocier={onPayeCB} />}
+      {aEncaisser && (
+        <EncaisserCB
+          item={aEncaisser}
+          ttc={ttcFacturation(aEncaisser, reports, settings)}
+          client={nomAffiche(aEncaisser.client, clients)}
+          onFermer={() => setAEncaisser(null)}
+          onPaye={(paiement) => onPayeCB(aEncaisser.id, paiement)}
+        />
       )}
     </div>
   );
@@ -14519,6 +14769,27 @@ textarea { resize: vertical; }
 .assistant-head-actions { display: flex; flex-wrap: wrap; align-items: center; }
 .assistant-head-actions .btn-ghost.small { margin-top: 0; }
 .assistant-fil { flex: 1; display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
+.btn-cb { display: inline-flex; align-items: center; gap: 6px; }
+.pdf-modal-box:has(.encaisser-cb) { max-width: 480px; height: auto; }
+.pdf-modal-box:has(.encaisser-cb) .fenetre-corps { flex: 0 0 auto; height: auto; }
+.encaisser-cb { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
+.encaisser-montant { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+.encaisser-montant input { font-size: 26px; font-weight: 700; text-align: center; padding: 12px; }
+.encaisser-bouton { justify-content: center; font-size: 17px; padding: 14px; }
+.encaisser-etat { text-align: center; font-size: 16px; padding: 12px; }
+.encaisser-attente { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.encaisser-montant-grand { font-size: 32px; font-weight: 800; }
+.encaisser-ok { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ok, #2fb67c); font-weight: 700; font-size: 19px; }
+.assistant-attente-points { display: flex; justify-content: center; gap: 6px; }
+.assistant-attente-points span { width: 9px; height: 9px; border-radius: 50%; background: var(--encre-2); animation: assistantPoint 1.2s infinite ease-in-out; }
+.assistant-attente-points span:nth-child(2) { animation-delay: 0.15s; }
+.assistant-attente-points span:nth-child(3) { animation-delay: 0.3s; }
+.sumup-rappro { margin-top: 10px; }
+.sumup-bilan { margin: 4px 0 8px; }
+.texte-alerte { color: var(--alerte, #e5484d); }
+.sumup-cands { flex-wrap: wrap; justify-content: flex-end; }
+.sumup-appairage { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 10px; }
+.sumup-appairage label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .tampon-apercu { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .tampon-apercu img { max-width: 260px; max-height: 140px; background: #fff; border-radius: 8px; padding: 6px; border: 1px solid var(--trait); }
 .tampon-boutons { display: flex; gap: 6px; align-items: center; }
