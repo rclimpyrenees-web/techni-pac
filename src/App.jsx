@@ -2124,6 +2124,22 @@ function AppContenu() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [facturation, reports, settings.pennylane?.active]);
 
+  /* (Plus utilisé) Marquer une facture « payée » dans Pennylane empêche
+     ensuite son rapprochement bancaire : on passe par le rapprochement des
+     versements SumUp à la place. */
+  // eslint-disable-next-line no-unused-vars
+  const reporterPaiementPennylane = async (item) => {
+    if (!item?.pennylaneInvoiceId || !item.paiementCB) return;
+    try {
+      const { data, error } = await invoquerFonction("pennylane-sync", { action: "marquer_payee", payload: { invoiceId: item.pennylaneInvoiceId } });
+      if (error || !data?.ok) throw new Error(data?.error || error?.message || "Pennylane injoignable");
+      const r = data.result || {};
+      upsertFacturation({ ...item, pennylanePaiement: r.brouillon ? "brouillon" : "fait", pennylaneStatus: r.brouillon ? item.pennylaneStatus : "payée" });
+    } catch (e) {
+      upsertFacturation({ ...item, pennylanePaiement: "erreur", pennylanePaiementErreur: String(e?.message || e).slice(0, 300) });
+    }
+  };
+
   // Vérification automatique du statut payé/impayé des factures Pennylane à
   // chaque ouverture de l'onglet Facturation, pour éviter de devoir cliquer
   // manuellement sur 🔄 pour chacune.
@@ -2425,7 +2441,10 @@ function AppContenu() {
             settings={settings}
             onPayeCB={(id, paiementCB) => {
               const item = facturation.find((f) => f.id === id);
-              if (item) upsertFacturation({ ...item, payee: true, paiementCB });
+              if (!item) return;
+              // Payée dans le logiciel seulement : dans Pennylane, la facture sera
+              // soldée par le rapprochement du versement SumUp (voir Facturation).
+              upsertFacturation({ ...item, payee: true, paiementCB });
             }}
           />
         )}
@@ -11873,6 +11892,103 @@ function RapprochementSumup({ facturation, reports, settings, clients, onAssocie
   );
 }
 
+
+/* Rapprochement bancaire des versements SumUp — APERÇU (lecture seule).
+   Pour chaque versement SumUp : la transaction bancaire correspondante dans
+   Pennylane (montant, date, libellé « SumUp ») et les factures dont les
+   paiements CB composent ce versement. Rien n'est modifié dans Pennylane. */
+async function appelerPennylaneSync(action, payload = {}) {
+  const { data, error } = await invoquerFonction("pennylane-sync", { action, payload });
+  if (error) {
+    let detail = error.message;
+    try { if (error.context && typeof error.context.json === "function") { const b = await error.context.json(); if (b?.error) detail = b.error; } } catch (_e) { /* */ }
+    throw new Error(detail);
+  }
+  if (!data?.ok) throw new Error(data?.error || "Réponse Pennylane invalide.");
+  return data.result;
+}
+const ecartJours = (a, b) => (new Date(a) - new Date(b)) / 86400000;
+
+function RapprochementBancaireApercu({ facturation, clients }) {
+  const [etat, setEtat] = useState({ chargement: false, erreur: "", res: null });
+  const charger = async () => {
+    setEtat({ chargement: true, erreur: "", res: null });
+    try {
+      const droits = await appelerPennylaneSync("droits").catch((e) => ({ erreur: String(e?.message || e) }));
+      const scopes = droits?.scopes || [];
+      const lectureTransactions = scopes.some((x) => /^transactions:(readonly|all)$/.test(x));
+      const { versements } = await appelerSumup("versements", { jours: 45 });
+      let transactions = [], erreurTx = "";
+      if (lectureTransactions || !scopes.length) {
+        try { transactions = (await appelerPennylaneSync("transactions_bancaires", { depuis: new Date(Date.now() - 50 * 86400000).toISOString() })).transactions || []; }
+        catch (e) { erreurTx = String(e?.message || e); }
+      }
+      setEtat({ chargement: false, erreur: "", res: { droits, scopes, lectureTransactions, versements: versements || [], transactions, erreurTx } });
+    } catch (e) { setEtat({ chargement: false, erreur: String(e?.message || e), res: null }); }
+  };
+  const res = etat.res;
+  const prises = new Set();
+  const lignes = (res?.versements || []).map((v) => {
+    const candidats = [v.montant - v.frais - v.deductions, v.montant - v.deductions, v.montant].map((n) => Math.round(n * 100) / 100);
+    const tx = (res.transactions || [])
+      .filter((t) => !prises.has(t.id) && t.montant > 0 && candidats.some((c) => Math.abs(t.montant - c) < 0.01) && ecartJours(t.date, v.date) >= -2 && ecartJours(t.date, v.date) <= 6)
+      .sort((a, b) => (/sum\s*up/i.test(b.libelle) ? 1 : 0) - (/sum\s*up/i.test(a.libelle) ? 1 : 0) || Math.abs(ecartJours(a.date, v.date)) - Math.abs(ecartJours(b.date, v.date)))[0] || null;
+    if (tx) prises.add(tx.id);
+    const factures = facturation.filter((f) => f.paiementCB?.code && v.transactions.includes(f.paiementCB.code));
+    const sansFacture = v.transactions.filter((c) => !factures.some((f) => f.paiementCB.code === c));
+    return { v, tx, factures, sansFacture };
+  });
+  const dateFr = (d) => { const x = new Date(d); return isNaN(x) ? d : x.toLocaleDateString("fr-FR"); };
+  return (
+    <section className="card">
+      <h3>Rapprochement bancaire des versements SumUp <span className="pill pill-muted">Aperçu</span></h3>
+      <p className="hint">Montre, pour chaque versement SumUp, la transaction bancaire trouvée dans Pennylane et les factures qu'elle réglera. <strong>Rien n'est modifié</strong> pour l'instant.</p>
+      <button type="button" className="btn-ghost small" onClick={charger} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Recherche…" : res ? "Actualiser" : "Voir l'aperçu"}</button>
+      {etat.erreur && <div className="error mt">{etat.erreur}</div>}
+      {res && (
+        <div className="mt">
+          {res.droits?.erreur && <div className="error">Clé Pennylane : {res.droits.erreur}</div>}
+          {!res.droits?.erreur && (
+            <p className={res.lectureTransactions ? "hint" : "error"}>
+              {res.lectureTransactions
+                ? "✔ La clé Pennylane peut lire les transactions bancaires."
+                : res.scopes.length
+                  ? "La clé Pennylane ne peut pas lire les transactions bancaires : il faut une clé avec « Transactions » (lecture) coché."
+                  : "Droits de la clé Pennylane non communiqués : essai de lecture des transactions."}
+              {res.scopes.length > 0 && <span className="sumup-scopes"> Droits : {res.scopes.join(", ")}</span>}
+            </p>
+          )}
+          {res.erreurTx && <div className="error">Transactions bancaires illisibles : {res.erreurTx}</div>}
+          {!res.versements.length && <p className="hint">Aucun versement SumUp ces 45 derniers jours.</p>}
+          <ul className="list">
+            {lignes.map(({ v, tx, factures, sansFacture }) => (
+              <li key={v.date + v.reference} className="row rappro-ligne">
+                <div className="rappro-corps">
+                  <div className="row-title">Versement du {dateFr(v.date)} — {eurosFr(v.montant)}{v.frais ? ` (commission ${eurosFr(v.frais)})` : ""}</div>
+                  <div className="row-sub">
+                    {tx
+                      ? <span className="pill pill-ok">Banque : {dateFr(tx.date)} · {tx.libelle || "transaction"} · {eurosFr(tx.montant)}</span>
+                      : <span className="pill pill-todo">Transaction bancaire pas encore trouvée dans Pennylane</span>}
+                  </div>
+                  <div className="row-sub">
+                    {v.transactions.length} paiement{v.transactions.length > 1 ? "s" : ""} :{" "}
+                    {factures.map((f) => (
+                      <span key={f.id} className={"pill " + (f.pennylaneInvoiceId ? "pill-muted" : "pill-alert")} title={f.pennylaneInvoiceId ? "Facture Pennylane n° " + f.pennylaneInvoiceId : "Pas de facture Pennylane liée"}>
+                        {nomAffiche(f.client, clients)} {f.montant}{f.pennylaneInvoiceId ? "" : " (pas dans Pennylane)"}
+                      </span>
+                    ))}
+                    {sansFacture.length > 0 && <span className="pill pill-alert">{sansFacture.length} paiement{sansFacture.length > 1 ? "s" : ""} sans facture ({sansFacture.join(", ")})</span>}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ReglagesSumup() {
   const [etat, setEtat] = useState({ chargement: false, erreur: "", infos: null });
   const [code, setCode] = useState("");
@@ -12062,6 +12178,9 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
                     {f.intervention}
                     {f.pennylaneInvoiceId && <span className="pill pill-pennylane">Pennylane</span>}
                     {f.paiementCB && <span className="pill pill-muted" title={f.paiementCB.code ? "Transaction " + f.paiementCB.code : ""}>CB SumUp</span>}
+                    {f.paiementCB && f.pennylanePaiement === "fait" && <span className="pill pill-ok">Payée dans Pennylane</span>}
+                    {f.paiementCB && f.pennylanePaiement === "brouillon" && <span className="pill pill-todo" title="Pennylane ne peut marquer payée qu'une facture finalisée : ce sera fait dès qu'elle le sera.">Pennylane : en attente de finalisation</span>}
+                    {f.paiementCB && f.pennylanePaiement === "erreur" && <span className="pill pill-alert" title={f.pennylanePaiementErreur}>Pennylane non mis à jour</span>}
                   </div>
                 </div>
                 <div className="row-actions">
@@ -12083,6 +12202,7 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
         </section>
       )}
       {onPayeCB && <RapprochementSumup facturation={facturation} reports={reports} settings={settings} clients={clients} onAssocier={onPayeCB} />}
+      {onPayeCB && <RapprochementBancaireApercu facturation={facturation} clients={clients} />}
       {aEncaisser && (
         <EncaisserCB
           item={aEncaisser}
@@ -14785,6 +14905,9 @@ textarea { resize: vertical; }
 .assistant-attente-points span:nth-child(2) { animation-delay: 0.15s; }
 .assistant-attente-points span:nth-child(3) { animation-delay: 0.3s; }
 .sumup-rappro { margin-top: 10px; }
+.sumup-scopes { display: block; font-size: 12px; opacity: 0.7; margin-top: 4px; }
+.rappro-corps { display: flex; flex-direction: column; gap: 6px; }
+.rappro-corps .row-sub { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .sumup-bilan { margin: 4px 0 8px; }
 .texte-alerte { color: var(--alerte, #e5484d); }
 .sumup-cands { flex-wrap: wrap; justify-content: flex-end; }
