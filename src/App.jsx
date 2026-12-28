@@ -12010,9 +12010,10 @@ function ReglagesSumup() {
       <p className="hint">Pour envoyer le montant d'une facture sur le terminal (« Encaisser par CB » dans la Facturation).</p>
       <button type="button" className="btn-ghost small" onClick={verifier} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Vérification…" : "Vérifier la connexion"}</button>
       {etat.erreur && <div className="error mt">{etat.erreur}</div>}
-      {infos && !infos.configure && <p className="hint mt">SumUp n'est pas encore relié : ajoute les secrets SUMUP_API_KEY et SUMUP_MERCHANT_CODE dans Supabase (Edge Functions → Secrets).</p>}
+      {infos && !infos.configure && <p className="hint mt">SumUp n'est pas encore relié : ajoute le secret SUMUP_API_KEY dans Supabase (Edge Functions → Secrets).</p>}
       {infos?.configure && (
         <div className="mt">
+          {infos.code_marchand && <p className="hint">Compte SumUp reconnu (code marchand {infos.code_marchand}).</p>}
           {infos.lecteurs.length ? (
             <ul className="list">
               {infos.lecteurs.map((l) => (
