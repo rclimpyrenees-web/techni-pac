@@ -11934,6 +11934,9 @@ function EncaisserCB({ item, ttc, client, onFermer, onPaye }) {
    - les autres « ne correspondent à aucune facture ». */
 function RapprochementSumup({ facturation, reports, settings, clients, onAssocier }) {
   const [etat, setEtat] = useState({ chargement: false, erreur: "", liste: null });
+  // Paiements que l'utilisateur a écartés (« Ignorer ») : gardés sur l'appareil.
+  const [ignores, setIgnores] = useState(() => lireStockage("techni-pac-sumup-ignores", []) || []);
+  const ignorer = (code) => { const l = [...new Set([...ignores, code])].slice(-500); setIgnores(l); ecrireStockage("techni-pac-sumup-ignores", l); };
   const charger = async () => {
     setEtat({ chargement: true, erreur: "", liste: null });
     try { const r = await appelerSumup("transactions", { jours: 30 }); setEtat({ chargement: false, erreur: "", liste: r.transactions || [] }); }
@@ -11941,43 +11944,62 @@ function RapprochementSumup({ facturation, reports, settings, clients, onAssocie
   };
   const paiements = (etat.liste || []).filter((t) => /SUCCESSFUL|PAID_OUT/i.test(t.statut) && (t.type || "PAYMENT") === "PAYMENT");
   const relie = (t) => facturation.find((f) => f.paiementCB && ((t.client_transaction_id && f.paiementCB.clientTransactionId === t.client_transaction_id) || (t.code && f.paiementCB.code === t.code)));
-  // Factures non payées, ou marquées payées au terminal sans paiement SumUp encore relié.
-  const nonPayees = facturation.filter((f) => !f.payee || (f.paiementCB?.aRelier && !f.paiementCB?.code));
-  const candidates = (t) => nonPayees.filter((f) => { const ttc = ttcFacturation(f, reports, settings); return ttc != null && Math.abs(ttc - t.montant) < 0.01; });
-  const orphelins = paiements.filter((t) => !relie(t));
+  const dateFacture = (f) => { const m = String(f.date || "").match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
+  /* Une facture n'est proposée que si : même montant TTC, pas déjà reliée à
+     un paiement CB, et paiement entre 7 jours avant et 45 jours après la
+     date de la facture. Ce n'est qu'une proposition : un même montant peut
+     venir d'un virement, c'est l'utilisateur qui confirme. */
+  const candidates = (t) => facturation.filter((f) => {
+    if (f.paiementCB?.code) return false;
+    const ttc = ttcFacturation(f, reports, settings);
+    if (ttc == null || Math.abs(ttc - t.montant) >= 0.01) return false;
+    const df = dateFacture(f); if (!df) return true;
+    const ecart = (new Date(t.date) - df) / 86400000;
+    return ecart >= -7 && ecart <= 45;
+  });
+  const orphelins = paiements.filter((t) => !relie(t) && !ignores.includes(t.code));
   const sansFacture = orphelins.filter((t) => !candidates(t).length);
+  const nbIgnores = paiements.filter((t) => !relie(t) && ignores.includes(t.code)).length;
   const dateFr = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleDateString("fr-FR") + " " + x.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }); };
   return (
     <section className="card">
       <h3>Paiements CB SumUp</h3>
-      <p className="hint">Compare les paiements encaissés sur le terminal ces 30 derniers jours avec tes factures.</p>
+      <p className="hint">Compare les paiements encaissés sur le terminal ces 30 derniers jours avec tes factures. Les factures proposées ont le même montant TTC : vérifie avant de confirmer, un même montant peut venir d'un virement.</p>
       <button type="button" className="btn-ghost small" onClick={charger} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Vérification…" : etat.liste ? "Actualiser" : "Rapprocher les paiements"}</button>
       {etat.erreur && <div className="error mt">{etat.erreur}</div>}
       {etat.liste && (
         <div className="sumup-rappro">
           <p className="sumup-bilan">
-            {paiements.length} paiement{paiements.length > 1 ? "s" : ""} CB · {paiements.length - orphelins.length} relié{paiements.length - orphelins.length > 1 ? "s" : ""} à une facture
+            {paiements.length} paiement{paiements.length > 1 ? "s" : ""} CB · {paiements.length - orphelins.length - nbIgnores} relié{paiements.length - orphelins.length - nbIgnores > 1 ? "s" : ""} à une facture
             {" · "}<strong className={sansFacture.length ? "texte-alerte" : ""}>{sansFacture.length} sans facture</strong>
+            {nbIgnores > 0 && <> · {nbIgnores} ignoré{nbIgnores > 1 ? "s" : ""} <button type="button" className="btn-lien" onClick={() => { setIgnores([]); ecrireStockage("techni-pac-sumup-ignores", []); }}>(réafficher)</button></>}
           </p>
           {orphelins.length === 0 && <p className="hint">Tous les paiements correspondent à une facture.</p>}
           <ul className="list">
             {orphelins.map((t) => {
               const cands = candidates(t);
               return (
-                <li key={t.id || t.code} className="row">
-                  <div>
+                <li key={t.id || t.code} className="row rappro-ligne">
+                  <div className="rappro-corps">
                     <div className="row-title">{eurosFr(t.montant)} · {dateFr(t.date)}</div>
                     <div className="row-sub">
                       {t.code ? `Transaction ${t.code}` : "Paiement CB"}{t.carte ? ` · ${t.carte}` : ""}
                       {!cands.length && <span className="pill pill-alert">Aucune facture correspondante</span>}
                     </div>
+                    {cands.length > 0 && (
+                      <div className="row-sub">
+                        <span className="hint">Même montant que :</span>
+                        {cands.slice(0, 3).map((f) => (
+                          <button key={f.id} className="btn-ghost small" title={f.payee ? "Facture déjà marquée payée : la relie simplement à ce paiement CB" : "Passe cette facture en payée par CB"}
+                            onClick={() => { if (window.confirm(`Relier ce paiement CB de ${eurosFr(t.montant)} du ${dateFr(t.date)} à la facture de ${nomAffiche(f.client, clients)} (${f.date}) ?${f.payee ? "" : "\n\nElle passera en « payée »."}`)) onAssocier(f.id, { clientTransactionId: t.client_transaction_id, code: t.code, montant: t.montant, date: t.date, carte: t.carte }); }}>
+                            {nomAffiche(f.client, clients)} ({f.date}){f.payee ? " · déjà payée" : ""}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="row-actions sumup-cands">
-                    {cands.slice(0, 3).map((f) => (
-                      <button key={f.id} className="btn-ghost small" onClick={() => onAssocier(f.id, { clientTransactionId: t.client_transaction_id, code: t.code, montant: t.montant, date: t.date, carte: t.carte })}>
-                        Associer à {nomAffiche(f.client, clients)} ({f.date})
-                      </button>
-                    ))}
+                  <div className="row-actions">
+                    <button type="button" className="btn-ghost small" title="Ne plus afficher ce paiement" onClick={() => ignorer(t.code)}>Ignorer</button>
                   </div>
                 </li>
               );
@@ -15027,6 +15049,7 @@ textarea { resize: vertical; }
 .assistant-attente-points span:nth-child(2) { animation-delay: 0.15s; }
 .assistant-attente-points span:nth-child(3) { animation-delay: 0.3s; }
 .sumup-rappro { margin-top: 10px; }
+.btn-lien { background: none; border: 0; padding: 0; color: var(--bleu); text-decoration: underline; cursor: pointer; font: inherit; }
 .sumup-scopes { display: block; font-size: 12px; opacity: 0.7; margin-top: 4px; }
 .rappro-corps { display: flex; flex-direction: column; gap: 6px; }
 .rappro-corps .row-sub { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
