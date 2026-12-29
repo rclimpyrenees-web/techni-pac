@@ -6013,7 +6013,7 @@ function Parametres({ settings, setSettings, theme, setTheme, accent, setAccent,
         />
       </Rubrique>
 
-      <ReglagesSumup />
+      <ReglagesSumup mode={draft.sumup?.mode || "terminal"} onMode={(mode) => { setDraft((d) => ({ ...d, sumup: { ...(d.sumup || {}), mode } })); setSaved(false); }} />
 
       <section className="card">
         <h3>Facturation Pennylane</h3>
@@ -11749,6 +11749,102 @@ function ttcFacturation(f, reports, settings) {
 }
 const eurosFr = (n) => (Number(n) || 0).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
 
+/* SumUp Terminal (Android) : il ne reçoit pas les montants envoyés par
+   l'application (la Cloud API ne vise que le Solo). L'appli affiche le
+   montant à taper sur le terminal, puis retrouve toute seule le paiement
+   correspondant dans l'historique SumUp et passe la facture en payée. */
+function EncaisserTerminal({ item, ttc, client, codesDejaRelies = [], onFermer, onPaye }) {
+  const [montant, setMontant] = useState(ttc != null ? String(ttc.toFixed(2)).replace(".", ",") : "");
+  const [etat, setEtat] = useState("saisie"); // saisie | recherche | trouve | introuvable | erreur
+  const [message, setMessage] = useState("");
+  const [trouve, setTrouve] = useState(null);
+  const suivi = useRef({ actif: false });
+  const debut = useRef(Date.now());
+  useEffect(() => () => { suivi.current.actif = false; }, []);
+  const valeur = () => Number(String(montant).replace(/\s/g, "").replace(",", "."));
+
+  const chercher = async (depuisClic) => {
+    if (!suivi.current.actif) return;
+    try {
+      const r = await appelerSumup("transactions", { jours: 1 });
+      if (!suivi.current.actif) return;
+      const cible = valeur();
+      const t = (r.transactions || [])
+        .filter((x) => /SUCCESSFUL|PAID_OUT/i.test(x.statut) && (x.type || "PAYMENT") === "PAYMENT"
+          && Math.abs(Number(x.montant) - cible) < 0.01
+          && new Date(x.date).getTime() >= debut.current - 10 * 60 * 1000
+          && !codesDejaRelies.includes(x.code))
+        .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
+      if (t) {
+        suivi.current.actif = false;
+        setTrouve(t); setEtat("trouve");
+        onPaye({ clientTransactionId: t.client_transaction_id || "", code: t.code || "", montant: t.montant, date: t.date, carte: t.carte || "", terminal: true });
+        return;
+      }
+    } catch (e) { setMessage(String(e?.message || e)); }
+    if (Date.now() - depuisClic > 3 * 60 * 1000) { suivi.current.actif = false; setEtat("introuvable"); return; }
+    setTimeout(() => chercher(depuisClic), 4000);
+  };
+  const lancer = () => {
+    if (!Number.isFinite(valeur()) || valeur() <= 0) { setMessage("Montant invalide."); return; }
+    setMessage(""); setEtat("recherche"); suivi.current.actif = true; chercher(Date.now());
+  };
+  const payeeSansAttendre = () => {
+    suivi.current.actif = false;
+    onPaye({ clientTransactionId: "", code: "", montant: valeur(), date: new Date().toISOString(), carte: "", terminal: true, aRelier: true });
+    setEtat("trouve"); setTrouve(null);
+  };
+
+  return (
+    <Fenetre titre="Encaisser par CB" sousTitre={`${client} · ${item.intervention || ""}`} icone="invoice" onClose={onFermer}>
+      <div className="encaisser-cb">
+        {etat === "saisie" && (
+          <>
+            <label className="encaisser-montant">Montant TTC à taper sur le terminal
+              <input inputMode="decimal" value={montant} onChange={(e) => setMontant(e.target.value)} />
+            </label>
+            <p className="hint">Facture : {item.montant} HT{ttc != null ? ` — ${eurosFr(ttc)} TTC` : ""}. Modifiable pour un acompte ou un paiement partiel.</p>
+            <ol className="encaisser-etapes">
+              <li>Tape <strong>{eurosFr(valeur() || 0)}</strong> sur ton SumUp Terminal.</li>
+              <li>Fais payer le client.</li>
+              <li>Touche « Le client a payé » : l'appli retrouve le paiement toute seule.</li>
+            </ol>
+            {message && <div className="error">{message}</div>}
+            <button type="button" className="btn-primary encaisser-bouton" onClick={lancer}><Icon name="check" size={16} /> Le client a payé</button>
+          </>
+        )}
+        {etat === "recherche" && (
+          <>
+            <div className="encaisser-etat encaisser-attente">
+              <span className="encaisser-montant-grand">{eurosFr(valeur())}</span>
+              Je cherche ce paiement dans ton compte SumUp…
+            </div>
+            <div className="assistant-attente-points"><span /><span /><span /></div>
+            {message && <p className="hint">{message}</p>}
+            <button type="button" className="btn-ghost" onClick={payeeSansAttendre}>Marquer payée sans attendre</button>
+          </>
+        )}
+        {etat === "introuvable" && (
+          <>
+            <div className="error">Aucun paiement de {eurosFr(valeur())} trouvé chez SumUp depuis l'ouverture de cette fenêtre.</div>
+            <p className="hint">Vérifie le montant tapé sur le terminal. Tu peux relancer la recherche, ou marquer la facture payée : le paiement sera relié plus tard avec « Rapprocher les paiements ».</p>
+            <button type="button" className="btn-primary" onClick={lancer}>Chercher encore</button>
+            <button type="button" className="btn-ghost" onClick={payeeSansAttendre}>Marquer payée quand même</button>
+          </>
+        )}
+        {etat === "trouve" && (
+          <>
+            <div className="encaisser-etat encaisser-ok"><Icon name="check" size={28} /> {trouve ? `Paiement retrouvé — ${eurosFr(trouve.montant)}` : "Facture marquée payée"}</div>
+            {trouve && <p className="hint">Transaction SumUp {trouve.code}{trouve.carte ? ` · ${trouve.carte}` : ""}. La facture est passée en « payée ».</p>}
+            {!trouve && <p className="hint">Le paiement SumUp sera relié plus tard avec « Rapprocher les paiements ».</p>}
+            <button type="button" className="btn-primary" onClick={onFermer}>Fermer</button>
+          </>
+        )}
+      </div>
+    </Fenetre>
+  );
+}
+
 function EncaisserCB({ item, ttc, client, onFermer, onPaye }) {
   const [montant, setMontant] = useState(ttc != null ? String(ttc.toFixed(2)).replace(".", ",") : "");
   const [etat, setEtat] = useState("saisie"); // saisie | envoi | attente | accepte | refuse | erreur
@@ -11845,7 +11941,8 @@ function RapprochementSumup({ facturation, reports, settings, clients, onAssocie
   };
   const paiements = (etat.liste || []).filter((t) => /SUCCESSFUL|PAID_OUT/i.test(t.statut) && (t.type || "PAYMENT") === "PAYMENT");
   const relie = (t) => facturation.find((f) => f.paiementCB && ((t.client_transaction_id && f.paiementCB.clientTransactionId === t.client_transaction_id) || (t.code && f.paiementCB.code === t.code)));
-  const nonPayees = facturation.filter((f) => !f.payee);
+  // Factures non payées, ou marquées payées au terminal sans paiement SumUp encore relié.
+  const nonPayees = facturation.filter((f) => !f.payee || (f.paiementCB?.aRelier && !f.paiementCB?.code));
   const candidates = (t) => nonPayees.filter((f) => { const ttc = ttcFacturation(f, reports, settings); return ttc != null && Math.abs(ttc - t.montant) < 0.01; });
   const orphelins = paiements.filter((t) => !relie(t));
   const sansFacture = orphelins.filter((t) => !candidates(t).length);
@@ -11989,7 +12086,7 @@ function RapprochementBancaireApercu({ facturation, clients }) {
   );
 }
 
-function ReglagesSumup() {
+function ReglagesSumup({ mode = "terminal", onMode = () => {} }) {
   const [etat, setEtat] = useState({ chargement: false, erreur: "", infos: null });
   const [code, setCode] = useState("");
   const [appairage, setAppairage] = useState("");
@@ -12006,8 +12103,16 @@ function ReglagesSumup() {
   const infos = etat.infos;
   return (
     <section className="card">
-      <h3>Terminal SumUp Solo</h3>
-      <p className="hint">Pour envoyer le montant d'une facture sur le terminal (« Encaisser par CB » dans la Facturation).</p>
+      <h3>Terminal SumUp</h3>
+      <div className="segmented mt">
+        <button type="button" className={mode === "terminal" ? "active" : ""} onClick={() => onMode("terminal")}>SumUp Terminal (Android)</button>
+        <button type="button" className={mode === "solo" ? "active" : ""} onClick={() => onMode("solo")}>SumUp Solo</button>
+      </div>
+      <p className="hint">
+        {mode === "solo"
+          ? "« Encaisser par CB » envoie le montant TTC directement sur le Solo (à appairer ci-dessous)."
+          : "« Encaisser par CB » affiche le montant TTC à taper sur le terminal, puis retrouve tout seul le paiement dans ton compte SumUp et passe la facture en payée. Pas d'appairage nécessaire."}
+      </p>
       <button type="button" className="btn-ghost small" onClick={verifier} disabled={etat.chargement}><Icon name="sync" size={13} /> {etat.chargement ? "Vérification…" : "Vérifier la connexion"}</button>
       {etat.erreur && <div className="error mt">{etat.erreur}</div>}
       {infos && !infos.configure && <p className="hint mt">SumUp n'est pas encore relié : ajoute le secret SUMUP_API_KEY dans Supabase (Edge Functions → Secrets).</p>}
@@ -12020,8 +12125,8 @@ function ReglagesSumup() {
                 <li key={l.id} className="row"><div><div className="row-title">{l.nom}</div><div className="row-sub">{[l.modele, l.etat || l.statut, l.batterie != null ? `batterie ${l.batterie} %` : "", l.connexion].filter(Boolean).join(" · ")}</div></div></li>
               ))}
             </ul>
-          ) : <p className="hint">Clé SumUp reconnue, mais aucun terminal appairé.</p>}
-          <div className="sumup-appairage">
+          ) : <p className="hint">{mode === "solo" ? "Clé SumUp reconnue, mais aucun Solo appairé." : "Clé SumUp reconnue : tout est prêt pour encaisser avec ton SumUp Terminal."}</p>}
+          {mode === "solo" && <><div className="sumup-appairage">
             <label>Code d'appairage du Solo
               <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ex : 4F7K2Q9P" maxLength={9} />
             </label>
@@ -12030,6 +12135,7 @@ function ReglagesSumup() {
           <p className="hint">Sur le Solo : déconnecte-toi (menu → Paramètres → À propos → Déconnexion), puis menu → Connexions → API → Connecter. Le code s'affiche 5 minutes.</p>
           {appairage === "ok" && <p className="hint">Terminal appairé.</p>}
           {appairage && appairage !== "ok" && appairage !== "envoi" && <div className="error">{appairage}</div>}
+          </>}
         </div>
       )}
     </section>
@@ -12205,13 +12311,24 @@ function Facturation({ clients, facturation, onFacturer, onPayer, onImpayer, onS
       {onPayeCB && <RapprochementSumup facturation={facturation} reports={reports} settings={settings} clients={clients} onAssocier={onPayeCB} />}
       {onPayeCB && <RapprochementBancaireApercu facturation={facturation} clients={clients} />}
       {aEncaisser && (
-        <EncaisserCB
-          item={aEncaisser}
-          ttc={ttcFacturation(aEncaisser, reports, settings)}
-          client={nomAffiche(aEncaisser.client, clients)}
-          onFermer={() => setAEncaisser(null)}
-          onPaye={(paiement) => onPayeCB(aEncaisser.id, paiement)}
-        />
+        settings?.sumup?.mode === "solo" ? (
+          <EncaisserCB
+            item={aEncaisser}
+            ttc={ttcFacturation(aEncaisser, reports, settings)}
+            client={nomAffiche(aEncaisser.client, clients)}
+            onFermer={() => setAEncaisser(null)}
+            onPaye={(paiement) => onPayeCB(aEncaisser.id, paiement)}
+          />
+        ) : (
+          <EncaisserTerminal
+            item={aEncaisser}
+            ttc={ttcFacturation(aEncaisser, reports, settings)}
+            client={nomAffiche(aEncaisser.client, clients)}
+            codesDejaRelies={facturation.map((f) => f.paiementCB?.code).filter(Boolean)}
+            onFermer={() => setAEncaisser(null)}
+            onPaye={(paiement) => onPayeCB(aEncaisser.id, paiement)}
+          />
+        )
       )}
     </div>
   );
@@ -14894,6 +15011,10 @@ textarea { resize: vertical; }
 .pdf-modal-box:has(.encaisser-cb) { max-width: 480px; height: auto; }
 .pdf-modal-box:has(.encaisser-cb) .fenetre-corps { flex: 0 0 auto; height: auto; }
 .encaisser-cb { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
+.segmented { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; border: 1px solid var(--trait); flex-wrap: wrap; }
+.segmented button { border: 0; background: transparent; color: var(--encre-2); padding: 8px 14px; border-radius: 9px; font: inherit; cursor: pointer; }
+.segmented button.active { background: var(--bleu); color: #fff; }
+.encaisser-etapes { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .encaisser-montant { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
 .encaisser-montant input { font-size: 26px; font-weight: 700; text-align: center; padding: 12px; }
 .encaisser-bouton { justify-content: center; font-size: 17px; padding: 14px; }
